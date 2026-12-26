@@ -1,0 +1,37 @@
+:root {
+  --color-primary: #2563eb;
+  --color-primary-hover: #1d4ed8;
+  --color-danger: #dc2626;
+  --color-warning: #ea580c;
+  --color-text: #1f2937;
+  --color-text-secondary: #6b7280;
+  --color-border: #e5e7eb;
+  --color-bg: #ffffff;
+  --color-bg-muted: #f9fafb;
+
+  --color-status-todo-fg: #475569;
+  --color-status-todo-bg: #f1f5f9;
+  --color-status-progress-fg: #2563eb;
+  --color-status-progress-bg: #eff6ff;
+  --color-status-done-fg: #16a34a;
+  --color-status-done-bg: #f0fdf4;
+
+  --color-priority-high: #dc2626;
+  --color-priority-medium: #f59e0b;
+  --color-priority-low: #16a34a;
+
+  --radius-control: 6px;
+  --radius-widget: 12px;
+  --font-family-base: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+
+  /* 对齐 Element Plus 主题变量 */
+  --el-color-primary: #2563eb;
+  --el-color-primary-light-3: #60a5fa;
+  --el-color-primary-light-5: #93c5fd;
+  --el-color-primary-light-7: #bfdbfe;
+  --el-color-primary-light-8: #dbeafe;
+  --el-color-primary-light-9: #eff6ff;
+  --el-color-primary-dark-2: #1d4ed8;
+  --el-border-radius-base: 6px;
+  --el-font-family: var(--font-family-base);
+}

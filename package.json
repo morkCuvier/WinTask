@@ -1,0 +1,16 @@
+{
+  "name": "wintask",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.31.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev:desktop": "pnpm --filter @wintask/desktop tauri dev",
+    "dev:api": "pnpm --filter @wintask/api dev",
+    "build": "pnpm -r --if-present build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test"
+  }
+}

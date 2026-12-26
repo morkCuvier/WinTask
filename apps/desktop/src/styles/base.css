@@ -1,0 +1,18 @@
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-family-base);
+  font-size: 13px;
+  color: var(--color-text);
+}
+
+/* 挂件窗口使用透明背景；管理窗口由 ManagerView 自行铺底。 */
+html:has(.widget-shell),
+body:has(.widget-shell) {
+  background: transparent;
+}

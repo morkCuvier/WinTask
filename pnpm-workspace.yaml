@@ -1,0 +1,11 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+# pnpm 12: 允许 esbuild 的安装脚本（Vite/Vitest/tsx 需要），其余保持默认阻止
+allowBuilds:
+  esbuild: true
+
+# 不自动把 npm 包附带的 agent skills 链接到项目中；项目技能统一放在 .opencode/skills
+skills:
+  dirs: []

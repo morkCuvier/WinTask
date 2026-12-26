@@ -1,0 +1,30 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# build output
+dist/
+coverage/
+**/target/
+apps/desktop/src-tauri/resources/
+
+# local environment & secrets
+.env
+.env.*
+!.env.example
+
+# local-only development tooling, research & internal docs (not published)
+/.opencode/
+/AGENTS.md
+/opencode.json
+/poc/
+/docs/
+**/.vscode/
+
+# logs & runtime artifacts
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+**/src-tauri/gen/schemas/

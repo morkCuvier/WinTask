@@ -1,0 +1,70 @@
+import type {
+  CreateTaskRequest,
+  TaskDto,
+  TaskListQuery,
+  TaskListResponse,
+  TaskStatus,
+  UpdateTaskRequest,
+} from '@wintask/shared';
+import { request } from './client';
+
+function buildQueryString(params: TaskListQuery): string {
+  const search = new URLSearchParams();
+
+  const rawStatus = params.status;
+  const statuses = Array.isArray(rawStatus) ? rawStatus : rawStatus === undefined ? [] : [rawStatus];
+  for (const status of statuses) {
+    if (typeof status === 'string' && status.length > 0) {
+      search.append('status', status);
+    }
+  }
+
+  if (typeof params.q === 'string' && params.q.length > 0) {
+    search.append('q', params.q);
+  }
+  if (params.page !== undefined && params.page !== null && params.page !== '') {
+    search.append('page', String(params.page));
+  }
+  if (params.pageSize !== undefined && params.pageSize !== null && params.pageSize !== '') {
+    search.append('pageSize', String(params.pageSize));
+  }
+
+  return search.toString();
+}
+
+export function getTasks(params: TaskListQuery, signal?: AbortSignal): Promise<TaskListResponse> {
+  const query = buildQueryString(params);
+  return request<TaskListResponse>(`/api/tasks${query ? `?${query}` : ''}`, {}, signal);
+}
+
+export function getTask(id: number): Promise<TaskDto> {
+  return request<TaskDto>(`/api/tasks/${id}`);
+}
+
+export function createTask(req: CreateTaskRequest): Promise<TaskDto> {
+  return request<TaskDto>('/api/tasks', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+}
+
+export function updateTask(id: number, req: UpdateTaskRequest): Promise<TaskDto> {
+  return request<TaskDto>(`/api/tasks/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+}
+
+export function updateTaskStatus(id: number, status: TaskStatus): Promise<TaskDto> {
+  return request<TaskDto>(`/api/tasks/${id}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status }),
+  });
+}
+
+export function deleteTask(id: number): Promise<void> {
+  return request<void>(`/api/tasks/${id}`, { method: 'DELETE' });
+}

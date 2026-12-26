@@ -1,0 +1,78 @@
+import { z } from 'zod';
+
+export const TASK_STATUSES = ['Todo', 'InProgress', 'Done'] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+export const taskStatusSchema = z.enum(['Todo', 'InProgress', 'Done']);
+
+export const TASK_PRIORITIES = ['Low', 'Medium', 'High'] as const;
+export type TaskPriority = (typeof TASK_PRIORITIES)[number];
+export const taskPrioritySchema = z.enum(['Low', 'Medium', 'High']);
+
+export const previousStatusSchema = z.enum(['Todo', 'InProgress']).nullable();
+
+const dueDateValueSchema = z.iso.date();
+
+/** 响应 DTO（唯一形状，前后端共用） */
+export const taskDtoSchema = z.object({
+  id: z.number().int().positive(),
+  title: z.string(),
+  description: z.string().nullable(),
+  status: taskStatusSchema,
+  previousStatus: previousStatusSchema,
+  priority: taskPrioritySchema,
+  dueDate: dueDateValueSchema.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type TaskDto = z.infer<typeof taskDtoSchema>;
+
+const titleSchema = z.string().trim().min(1, '标题不能为空').max(200, '标题不能超过 200 字');
+const descriptionSchema = z.string().trim().max(2000, '描述不能超过 2000 字').nullable().optional();
+const dueDateSchema = dueDateValueSchema.nullable().optional();
+
+export const createTaskRequestSchema = z.object({
+  title: titleSchema,
+  description: descriptionSchema,
+  status: taskStatusSchema.default('Todo'),
+  priority: taskPrioritySchema.default('Medium'),
+  dueDate: dueDateSchema,
+});
+export type CreateTaskRequest = z.input<typeof createTaskRequestSchema>;
+
+export const updateTaskRequestSchema = z.object({
+  title: titleSchema,
+  description: descriptionSchema,
+  status: taskStatusSchema,
+  priority: taskPrioritySchema,
+  dueDate: dueDateSchema,
+});
+export type UpdateTaskRequest = z.input<typeof updateTaskRequestSchema>;
+
+export const updateTaskStatusRequestSchema = z.object({ status: taskStatusSchema });
+export type UpdateTaskStatusRequest = z.infer<typeof updateTaskStatusRequestSchema>;
+
+/** GET /api/tasks 查询参数：status 可重复传（单值也合法），page/pageSize 做类型转换 */
+export const taskListQuerySchema = z.object({
+  status: z.preprocess(
+    (v) => (v === undefined ? undefined : Array.isArray(v) ? v : [v]),
+    z.array(taskStatusSchema).optional(),
+  ),
+  q: z.string().trim().max(100, '搜索关键词不能超过 100 字').optional(),
+  page: z.coerce.number().int().min(1, '分页参数不合法').default(1),
+  pageSize: z.coerce.number().int().min(1, '分页参数不合法').max(100, '分页参数不合法').default(20),
+});
+export type TaskListQuery = z.input<typeof taskListQuerySchema>;
+
+export const taskListResponseSchema = z.object({
+  items: z.array(taskDtoSchema),
+  total: z.number().int().nonnegative(),
+  page: z.number().int().min(1),
+  pageSize: z.number().int().min(1).max(100),
+});
+export type TaskListResponse = z.infer<typeof taskListResponseSchema>;
+
+export const healthResponseSchema = z.object({
+  service: z.literal('wintask-api'),
+  status: z.literal('ok'),
+});
+export type HealthResponse = z.infer<typeof healthResponseSchema>;
