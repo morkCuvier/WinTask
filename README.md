@@ -2,7 +2,7 @@
 
 Windows 桌面任务挂件 + 完整管理窗口（Tauri 2 + Vue 3 + TypeScript + Fastify 5 + Drizzle ORM + PostgreSQL）。
 
-- 当前进度：**M0~M5 已完成**——后端 7 个接口（16 个测试）、桌面端 Vue 3 双窗口界面（29 个前端单测）、Rust/Tauri 完整壳层（7 个 Rust 单测，设置持久化、API 自动拉起与 Job Object 回收、托盘、WorkerW 挂靠、日志）、NSIS 安装包构建与安装/卸载/发布运行验证均已通过（少量多屏/DPI/Explorer 重启等人工项待目标环境复核）
+- 当前进度：**M0~M5 已完成**——后端 7 个接口（16 个测试）、桌面端 Vue 3 双窗口界面（29 个前端单测）、Rust/Tauri 完整壳层（10 个 Rust 单测，设置持久化、API 自动拉起与 Job Object 回收、托盘、WorkerW/Progman 挂靠、默认定位与发布配置校验、日志）、NSIS 安装包构建与安装/卸载/发布运行验证均已通过（已在 Windows 11 26H2 完成核心功能与桌面挂靠回归；Explorer 重启、托盘真实点击、多屏/混合 DPI 切换等人工项待现场复核）
 - 内部设计、验收记录与使用手册仅保留在本地，不随本仓库发布
 
 ## 目录结构
@@ -23,18 +23,18 @@ WinTask/
 
 | 依赖 | 要求 / 本机实测 |
 |---|---|
-| 系统 | Windows 10 22H2（Build 19045）及以上，x64 |
+| 系统 | Windows 10 22H2（Build 19045）及以上，x64；本轮已在 Windows 11 26H2（Build 26300.10251）回归 |
 | Node.js | 22+（实测 v24.19.0） |
 | pnpm | 12.x（实测 12.31.0） |
 | Rust | rustup + stable MSVC 工具链（实测 1.101.0） |
-| Visual Studio | 「使用 C++ 的桌面开发」工作负载 + Windows SDK（实测 VS Community 2026 / SDK 10.0.26100.0） |
+| Visual Studio | 「使用 C++ 的桌面开发」工作负载 + Windows SDK（Windows 11 实测 VS Professional 2026 22.12.0 / SDK 10.0.26100.0） |
 | PostgreSQL | 18.6（服务运行中） |
-| WebView2 Runtime | Windows 10 1803+ 自带（实测 159.x） |
+| WebView2 Runtime | Windows 10 1803+ 自带（Windows 11 26H2 实测 159.0.4402.78） |
 
 ## 首次配置
 
 ```powershell
-cd C:\container\codeReposistory\desgWinTask\WinTask
+cd <WinTask 仓库根目录>
 pnpm install
 ```
 
@@ -95,17 +95,18 @@ pnpm --filter @wintask/desktop tauri build
 - 卸载：运行安装目录下的 `uninstall.exe`（支持静默 `/S`）。
 - 构建脚本细节：`prepare:api` 使用 `pnpm deploy --prod --offline --config.node-linker=hoisted` 生成无 Junction 的独立 `node_modules`，并把 `@wintask/shared` 编译为 JS（Node 不支持对 `node_modules` 下的 TS 源码做类型剥离）。
 
-> 说明：`apps/desktop` 已完成 M3 界面与 M4 Rust/Tauri 壳层；`packages/shared` 包含完整任务契约；后端 M1+M2 已完成全部 7 个接口并通过 16 个自动化测试。Rust 壳层位于 `apps/desktop/src-tauri/src/{settings,api_launcher,commands,tray,desktop_host,logging}.rs`，`cargo test` 当前 7 个单测通过。
+> 说明：`apps/desktop` 已完成 M3 界面与 M4 Rust/Tauri 壳层；`packages/shared` 包含完整任务契约；后端 M1+M2 已完成全部 7 个接口并通过 16 个自动化测试。Rust 壳层位于 `apps/desktop/src-tauri/src/{settings,api_launcher,commands,tray,desktop_host,logging}.rs`，`cargo test` 当前 10 个单测通过。
 
 ## 桌面端 Rust 壳层（M4）
 
 - `settings.rs`：`settings.json`（camelCase）持久化、损坏 JSON 备份 `.bak`、`apiBaseUrl` 仅允许回环 HTTP 并规范化。
 - `api_launcher.rs`：single-flight `ensure_api`；`/api/health` 800ms 探测；Node 22+ 检查；开发构建拉起 `node --import tsx src/server.ts`；轮询 200ms × 40 次；`api.log` 5MB 轮转；Windows Job Object（`KILL_ON_JOB_CLOSE`）防孤儿；外部已有 API 复用且不关闭；发布构建分支支持 `api.env` 模板复制与 `ENV_FILE`/`MIGRATIONS_DIR`。
-- `desktop_host.rs`：挂到含 `SHELLDLL_DefView` 的顶层桌面图标宿主，owner 模式（`WS_POPUP` + `WS_EX_TOOLWINDOW`）；隐藏顶层辅助窗口接收 `TaskbarCreated` / `WM_DISPLAYCHANGE`；Explorer 重启后以新 label `widget2…` 重建挂件；主屏右上角默认定位与越界归位。
+- `desktop_host.rs`：挂到含 `SHELLDLL_DefView` 的顶层桌面图标宿主，owner 模式（`WS_POPUP` + `WS_EX_TOOLWINDOW`）；隐藏顶层辅助窗口接收 `TaskbarCreated` / `WM_DISPLAYCHANGE`；Explorer 重启后以新 label `widget2…` 重建挂件；主屏右上角默认定位与越界归位。Windows 11 24H2+ 上 `Progman` 直接包含 `SHELLDLL_DefView` 与背景 `WorkerW`，实测可成功挂靠（`effective=Attached`），置顶/桌面层往返切换正常。
 - `tray.rs`：托盘 tooltip「任务管理」，菜单「显示/隐藏挂件 / 打开完整窗口 / 退出」，左键打开管理窗口。
 - `commands.rs`：`get_settings`、`set_locked`、`set_topmost`、`set_autostart`（与系统实际状态同步）、`get_desktop_state`、`get_widget_label`、`show_manager`、`toggle_widget`、`ensure_api`、`exit_app`；管理窗口关闭拦截为隐藏并发出 `manager-hidden`，挂件关闭在退出前一律拦截。
 - `logging.rs`：`wintask.log` 5MB × 3 份轮转；不记录任务正文与数据库密码。
 - 运行期文件：设置 `%APPDATA%\com.wintask.app\settings.json`；日志 `%LOCALAPPDATA%\com.wintask.app\logs\wintask.log` 与 `api.log`。
+- Windows 11 26H2（Build 26300.10251）回归记录（2026-12-28）：Progman 挂靠、置顶/桌面层往返、快速添加/勾选/取消/编辑/删除/搜索、跨窗口同步、管理窗口关闭隐藏、锁定位置、自启动同步、单实例、第二实例唤醒、API 自动拉起与退出回收已通过；NSIS 重新打包并完成静默安装/卸载、发布模式首次运行 `api.env` 模板、仅填 `DATABASE_URL` 自动拉起随包 API、无窗口状态默认右上角定位、强杀进程后的 Job Object 回收、挂件显隐切换验证；修复了无窗口状态时未使用主屏右上角默认定位（首次启动落在系统级联位置）以及发布版仅填 `DATABASE_URL` 时被 `TEST_DATABASE_URL` 的 `<password>` 占位符阻塞两个问题。Explorer 重启、托盘真实点击、多屏/混合 DPI 切换未在本次回归中执行，仍待现场人工复核。
 - 真实运行已验证：Tauri 启动时自动拉起 API（`owned=true`，health 200 后挂件加载）；强制结束 `wintask.exe` 后 Job Object 自动回收 API 子进程（无孤儿、5080 释放）；外部已运行 API 被复用（`owned=false`）且应用退出后仍存活；菜单置顶开关 detach/reattach 往返并在菜单显示「置顶悬浮 / 桌面层」；锁定与设置重启后保持；正常退出回收自有进程并写日志。
 
 ## 桌面端（M3）
@@ -136,7 +137,7 @@ pnpm --filter @wintask/desktop tauri build
 - 后端：`apps/api` 使用 `fastify.inject()`（不监听端口），测试库为 `wintask_test`（`TEST_DATABASE_URL`）；`test/setup.ts` 强制切到测试库，禁止连接 `wintask`；`beforeAll` 调用 `runMigrations()`，`beforeEach` 执行 `TRUNCATE tasks RESTART IDENTITY`。
 - 后端 16 个测试覆盖 T-01~T-16：`/api/health`、POST 默认值/显式字段/只读 `previousStatus`/字段边界与非法值/空描述归一化、列表固定排序与 tiebreaker/多值与单值 status/搜索大小写与 `%` `_` 转义/分页、GET 单条与 404、PUT 全字段更新与 `updatedAt` 严格递增及 400/404、PUT 与 PATCH 状态流转一致、PATCH 全状态流转与 400/404、DELETE 204 后再 GET/DELETE 404、ProblemDetails 错误格式、CORS、数据库 `previous_status` 不变式。
 - 桌面端 29 个测试（`apps/desktop`，happy-dom，`pnpm --filter @wintask/desktop test`）覆盖前端单测：`utils/date` 本地日期/逾期/临期/跨年/格式化边界（7）；`api/client` 基址、超时、外部取消、网络失败、ProblemDetails、204（5）；`widgetStore` 初始化等待 ensure_api、快速添加、乐观勾选回滚、自身事件忽略、删除 404（9）；`managerStore` 懒加载、隐藏置脏、页码收敛、afterCreated/afterEdited、取消静默、300ms 防抖、定向通知（8）。
-- Rust 7 个测试（`apps/desktop/src-tauri`，`cargo test`）：`settings.rs` 默认值与 camelCase 序列化、回环 API 地址校验/规范化、损坏 JSON 备份 `.bak` 回默认、非法 `apiBaseUrl` 回落与保存往返；`api_launcher.rs` health JSON 严格校验、Node 主版本解析、回环 URL/端口提取。
+- Rust 10 个测试（`apps/desktop/src-tauri`，`cargo test`）：`settings.rs` 默认值与 camelCase 序列化、回环 API 地址校验/规范化、损坏 JSON 备份 `.bak` 回默认、非法 `apiBaseUrl` 回落与保存往返；`api_launcher.rs` health JSON 严格校验、Node 主版本解析、回环 URL/端口提取、发布版 `DATABASE_URL` 校验（不被测试库占位符阻塞）；`desktop_host.rs` 窗口状态识别与默认定位判定。
 - 质量门禁：`cargo fmt --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test`。
 
 ## 数据备份（当前阶段手动）

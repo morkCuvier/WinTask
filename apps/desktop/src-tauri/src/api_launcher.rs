@@ -180,6 +180,18 @@ fn rotate_api_log(path: &Path) {
     let _ = fs::rename(path, backup);
 }
 
+/// 检查 api.env 是否已填写可用的 DATABASE_URL；测试库占位符不应阻塞发布版启动。
+#[allow(dead_code)] // 发布模式路径与单测使用，开发构建不调用
+fn has_usable_database_url(content: &str) -> bool {
+    content.lines().any(|line| {
+        let Some(value) = line.trim().strip_prefix("DATABASE_URL=") else {
+            return false;
+        };
+        let value = value.trim();
+        !value.is_empty() && !value.contains("<password>")
+    })
+}
+
 #[cfg(not(debug_assertions))]
 fn prepare_release_env(app: &AppHandle) -> Result<Option<String>, String> {
     let config_dir = app.path().app_config_dir().map_err(|err| err.to_string())?;
@@ -200,14 +212,10 @@ fn prepare_release_env(app: &AppHandle) -> Result<Option<String>, String> {
         )));
     }
 
-    // 模板仍含占位符（或缺少 DATABASE_URL）时不要尝试拉起 API，提示用户先填写配置。
+    // 只校验 DATABASE_URL 自身是否填写；TEST_DATABASE_URL 的占位符不应阻塞发布版启动。
     let content = fs::read_to_string(&env_path)
         .map_err(|err| format!("无法读取 API 配置文件 {}：{err}", env_path.display()))?;
-    let has_database_url = content.lines().any(|line| {
-        let trimmed = line.trim();
-        trimmed.starts_with("DATABASE_URL=") && trimmed.len() > "DATABASE_URL=".len()
-    });
-    if !has_database_url || content.contains("<password>") {
+    if !has_usable_database_url(&content) {
         return Ok(Some(format!(
             "已生成 API 配置文件模板 {}，请填写 DATABASE_URL 后重试",
             env_path.display()
@@ -477,5 +485,23 @@ mod tests {
         let custom_port = parse_loopback_endpoint("http://localhost:6123").expect("custom port");
         assert_eq!(custom_port.port, 6123);
         assert!(parse_loopback_endpoint("https://localhost:5080").is_none());
+    }
+
+    #[test]
+    fn accepts_only_filled_database_url_in_release_env() {
+        assert!(has_usable_database_url(
+            "DATABASE_URL=postgres://postgres@localhost:5432/wintask"
+        ));
+        assert!(has_usable_database_url(
+            "DATABASE_URL=postgres://postgres@localhost:5432/wintask\nTEST_DATABASE_URL=postgres://postgres:<password>@localhost:5432/wintask_test"
+        ));
+        assert!(!has_usable_database_url(
+            "DATABASE_URL=postgres://postgres:<password>@localhost:5432/wintask\nTEST_DATABASE_URL=postgres://postgres:<password>@localhost:5432/wintask_test"
+        ));
+        assert!(!has_usable_database_url(
+            "TEST_DATABASE_URL=postgres://postgres@localhost:5432/wintask_test"
+        ));
+        assert!(!has_usable_database_url("DATABASE_URL=\n"));
+        assert!(!has_usable_database_url(""));
     }
 }

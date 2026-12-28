@@ -5,6 +5,7 @@
 //! Explorer 重启销毁挂件后使用递增 label（widget2、widget3…）重建并重新挂靠。
 
 use std::ffi::c_void;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -427,6 +428,21 @@ fn detach(widget: &WebviewWindow) {
     }
 }
 
+/// 解析 window-state 插件保存的内容，判断其中是否有挂件的位置记录。
+fn has_saved_widget_state(content: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(content)
+        .ok()
+        .and_then(|value| value.get("widget").map(serde_json::Value::is_object))
+        .unwrap_or(false)
+}
+
+/// 读取窗口状态文件；文件不存在、损坏或不含挂件记录时视为没有保存位置。
+fn has_saved_widget_position(state_path: &Path) -> bool {
+    std::fs::read_to_string(state_path)
+        .map(|content| has_saved_widget_state(&content))
+        .unwrap_or(false)
+}
+
 fn place_default(widget: &WebviewWindow) -> Result<(), String> {
     let monitor = widget
         .primary_monitor()
@@ -592,18 +608,18 @@ pub fn setup(app: &AppHandle, topmost: bool) {
     app.manage(DesktopHostState::new(topmost, helper_hwnd));
 
     if let Some(widget) = current_widget(app) {
-        let hwnd = widget_hwnd(&widget).unwrap_or(0);
-        let rect = if is_hwnd_valid(hwnd) {
-            read_rect(hwnd)
-        } else {
-            Rect::default()
-        };
-        if hwnd != 0 && rect.left == 0 && rect.top == 0 {
-            if let Err(err) = place_default(&widget) {
-                logging::warn(format!("初始默认定位失败: {err}"));
-            }
-        } else {
+        // window-state 插件只会在已有状态文件时恢复位置；首次启动或状态不可用时使用主屏右上角默认定位。
+        let has_saved_position = app
+            .path()
+            .app_config_dir()
+            .ok()
+            .map(|dir| dir.join(".window-state.json"))
+            .map(|path| has_saved_widget_position(&path))
+            .unwrap_or(false);
+        if has_saved_position {
             ensure_visible(&widget);
+        } else if let Err(err) = place_default(&widget) {
+            logging::warn(format!("初始默认定位失败: {err}"));
         }
 
         let state = app.state::<DesktopHostState>();
@@ -709,4 +725,31 @@ pub fn toggle_widget(app: &AppHandle) -> Result<bool, String> {
         .map_err(|err| format!("发送 widget-shown 失败: {err}"))?;
     logging::info("挂件已显示");
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_saved_widget_state() {
+        assert!(has_saved_widget_state(r#"{"widget":{"x":160,"y":160}}"#));
+        assert!(!has_saved_widget_state(r#"{"manager":{"x":1,"y":2}}"#));
+        assert!(!has_saved_widget_state("not json"));
+        assert!(!has_saved_widget_state(""));
+    }
+
+    #[test]
+    fn detects_widget_position_from_state_file() {
+        let dir =
+            std::env::temp_dir().join(format!("wintask-desktop-host-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join(".window-state.json");
+        std::fs::write(&path, r#"{"widget":{"x":160,"y":160}}"#).expect("write state");
+        assert!(has_saved_widget_position(&path));
+        std::fs::write(&path, "not json").expect("write invalid state");
+        assert!(!has_saved_widget_position(&path));
+        std::fs::remove_dir_all(&dir).expect("remove temp dir");
+        assert!(!has_saved_widget_position(&path));
+    }
 }
