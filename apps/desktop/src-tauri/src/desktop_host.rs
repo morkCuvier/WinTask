@@ -1,9 +1,11 @@
 //! 桌面挂靠（按 D-01 PoC 结论实现）：
-//! 挂到含 `SHELLDLL_DefView` 的顶层桌面图标宿主（WorkerW/Progman），使用 owner 模式
-//! （保持 `WS_POPUP`，`SetParent` + `WS_EX_TOOLWINDOW`），不挂兄弟壁纸 WorkerW。
-//! 隐藏顶层辅助窗口接收 `TaskbarCreated` / `WM_DISPLAYCHANGE` 广播；
+//! 旧系统挂到含 `SHELLDLL_DefView` 的顶层桌面图标宿主（WorkerW/Progman）；Windows 11 24H2+ 的
+//! Progman 直接包含 `SHELLDLL_DefView` 与背景 WorkerW，此结构下需挂到 `SHELLDLL_DefView` 才能
+//! 接收真实鼠标/拖拽输入。统一使用 owner 模式（保持 `WS_POPUP`，`SetParent` + `WS_EX_TOOLWINDOW`），
+//! 不挂兄弟壁纸 WorkerW。隐藏顶层辅助窗口接收 `TaskbarCreated` / `WM_DISPLAYCHANGE` 广播；
 //! Explorer 重启销毁挂件后使用递增 label（widget2、widget3…）重建并重新挂靠。
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -14,6 +16,7 @@ use serde::Serialize;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
+use tauri_plugin_window_state::AppHandleExt;
 
 use crate::logging;
 
@@ -106,6 +109,21 @@ unsafe extern "system" {
     fn SetLastError(code: u32);
 }
 
+#[repr(C)]
+struct OsVersionInfoW {
+    size: u32,
+    major: u32,
+    minor: u32,
+    build: u32,
+    platform_id: u32,
+    csd: [u16; 128],
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
+}
+
 const GWL_STYLE: i32 = -16;
 const GWL_EXSTYLE: i32 = -20;
 const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
@@ -125,6 +143,7 @@ const SM_YVIRTUALSCREEN: i32 = 77;
 const SM_CXVIRTUALSCREEN: i32 = 78;
 const SM_CYVIRTUALSCREEN: i32 = 79;
 const PROGMAN_SPAWN_WORKERW_MSG: u32 = 0x052C;
+const WIN11_24H2_BUILD: u32 = 26100;
 
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 static REATTACH_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -200,6 +219,7 @@ fn snapshot(inner: &DesktopInner) -> DesktopState {
 #[derive(Default)]
 struct EnumHosts {
     defview_host: Hwnd,
+    defview: Hwnd,
 }
 
 unsafe extern "system" fn enum_find_defview_host(hwnd: Hwnd, lparam: isize) -> i32 {
@@ -211,6 +231,7 @@ unsafe extern "system" fn enum_find_defview_host(hwnd: Hwnd, lparam: isize) -> i
             let hosts = &mut *(lparam as *mut EnumHosts);
             if hosts.defview_host == 0 {
                 hosts.defview_host = hwnd;
+                hosts.defview = child;
             }
         }
     }
@@ -285,6 +306,30 @@ fn setup_desktop_monitor() -> Hwnd {
     }
 }
 
+/// 查询当前 Windows 构建号；失败时返回 0（沿用旧宿主逻辑）。
+fn windows_build_number() -> u32 {
+    let mut info = OsVersionInfoW {
+        size: std::mem::size_of::<OsVersionInfoW>() as u32,
+        major: 0,
+        minor: 0,
+        build: 0,
+        platform_id: 0,
+        csd: [0; 128],
+    };
+    // SAFETY: info 是有效可写的 OSVERSIONINFOW 结构，size 已按结构大小设置。
+    let status = unsafe { RtlGetVersion(&mut info) };
+    if status == 0 { info.build } else { 0 }
+}
+
+/// 选择挂件挂靠目标：Win11 24H2+ 的 Progman 宿主下改挂其子窗口 SHELLDLL_DefView，其余保持原宿主。
+fn select_attach_target(host: Hwnd, defview: Hwnd, progman: Hwnd, build: u32) -> Hwnd {
+    if host != 0 && host == progman && build >= WIN11_24H2_BUILD && defview != 0 {
+        defview
+    } else {
+        host
+    }
+}
+
 fn find_defview_host() -> Hwnd {
     // SAFETY: Win32 窗口查找/枚举调用；EnumHosts 在调用期间有效且只在本线程访问。
     unsafe {
@@ -306,8 +351,14 @@ fn find_defview_host() -> Hwnd {
             enum_find_defview_host,
             &mut hosts as *mut EnumHosts as isize,
         );
-        if hosts.defview_host != 0 {
-            hosts.defview_host
+        let target = select_attach_target(
+            hosts.defview_host,
+            hosts.defview,
+            progman,
+            windows_build_number(),
+        );
+        if target != 0 {
+            target
         } else {
             // 某些系统/Explorer 状态下顶层 WorkerW 直接包含 SHELLDLL_DefView，回退查找顶层 WorkerW。
             FindWindowW(wide("WorkerW").as_ptr(), std::ptr::null())
@@ -428,11 +479,27 @@ fn detach(widget: &WebviewWindow) {
     }
 }
 
-/// 解析 window-state 插件保存的内容，判断其中是否有挂件的位置记录。
+/// 与 tauri-plugin-window-state 2.5.1 的 WindowState 同形；字段用于严格反序列化校验，
+/// 保证状态文件能被插件整文件加载（插件加载失败时会忽略全部状态，包括 widget）。
+#[allow(dead_code)]
+#[derive(serde::Deserialize)]
+struct SavedWindowState {
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    prev_x: i32,
+    prev_y: i32,
+    maximized: bool,
+    visible: bool,
+    decorated: bool,
+    fullscreen: bool,
+}
+
+/// 按插件相同的整文件 schema 解析状态内容，判断插件是否会恢复挂件位置。
 fn has_saved_widget_state(content: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(content)
-        .ok()
-        .and_then(|value| value.get("widget").map(serde_json::Value::is_object))
+    serde_json::from_str::<HashMap<String, SavedWindowState>>(content)
+        .map(|states| states.contains_key("widget"))
         .unwrap_or(false)
 }
 
@@ -608,12 +675,12 @@ pub fn setup(app: &AppHandle, topmost: bool) {
     app.manage(DesktopHostState::new(topmost, helper_hwnd));
 
     if let Some(widget) = current_widget(app) {
-        // window-state 插件只会在已有状态文件时恢复位置；首次启动或状态不可用时使用主屏右上角默认定位。
+        // window-state 插件只会在状态文件可被完整加载时恢复位置；首次启动或状态不可用时使用主屏右上角默认定位。
         let has_saved_position = app
             .path()
             .app_config_dir()
             .ok()
-            .map(|dir| dir.join(".window-state.json"))
+            .map(|dir| dir.join(app.filename()))
             .map(|path| has_saved_widget_position(&path))
             .unwrap_or(false);
         if has_saved_position {
@@ -731,10 +798,37 @@ pub fn toggle_widget(app: &AppHandle) -> Result<bool, String> {
 mod tests {
     use super::*;
 
+    const FULL_WIDGET_STATE: &str = r#"{
+  "widget": {
+    "width": 425,
+    "height": 600,
+    "x": 1445,
+    "y": 50,
+    "prev_x": 0,
+    "prev_y": 0,
+    "maximized": false,
+    "visible": true,
+    "decorated": true,
+    "fullscreen": false
+  }
+}"#;
+
     #[test]
     fn detects_saved_widget_state() {
-        assert!(has_saved_widget_state(r#"{"widget":{"x":160,"y":160}}"#));
+        assert!(has_saved_widget_state(FULL_WIDGET_STATE));
+        assert!(has_saved_widget_state(
+            r#"{"widget":{"width":425,"height":600,"x":1445,"y":50,"prev_x":0,"prev_y":0,"maximized":false,"visible":true,"decorated":true,"fullscreen":false},"manager":{"width":1114,"height":758,"x":50,"y":50,"prev_x":0,"prev_y":0,"maximized":false,"visible":false,"decorated":true,"fullscreen":false}}"#
+        ));
         assert!(!has_saved_widget_state(r#"{"manager":{"x":1,"y":2}}"#));
+        assert!(!has_saved_widget_state(r#"{"widget":{}}"#));
+        assert!(!has_saved_widget_state(r#"{"widget":{"x":160,"y":160}}"#));
+        assert!(!has_saved_widget_state(
+            r#"{"widget":{"width":"bad","height":600,"x":1445,"y":50,"prev_x":0,"prev_y":0,"maximized":false,"visible":true,"decorated":true,"fullscreen":false}}"#
+        ));
+        // 插件按整文件反序列化：任一其它条目损坏都会导致全部状态（含 widget）不被恢复。
+        assert!(!has_saved_widget_state(
+            r#"{"widget":{"width":425,"height":600,"x":1445,"y":50,"prev_x":0,"prev_y":0,"maximized":false,"visible":true,"decorated":true,"fullscreen":false},"widget2":{"x":1}}"#
+        ));
         assert!(!has_saved_widget_state("not json"));
         assert!(!has_saved_widget_state(""));
     }
@@ -745,11 +839,35 @@ mod tests {
             std::env::temp_dir().join(format!("wintask-desktop-host-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create temp dir");
         let path = dir.join(".window-state.json");
-        std::fs::write(&path, r#"{"widget":{"x":160,"y":160}}"#).expect("write state");
+        std::fs::write(&path, FULL_WIDGET_STATE).expect("write state");
         assert!(has_saved_widget_position(&path));
         std::fs::write(&path, "not json").expect("write invalid state");
         assert!(!has_saved_widget_position(&path));
         std::fs::remove_dir_all(&dir).expect("remove temp dir");
         assert!(!has_saved_widget_position(&path));
+    }
+
+    #[test]
+    fn selects_defview_host_on_windows_11_24h2_and_later() {
+        // Win11 24H2+ 的 Progman 宿主下真实鼠标输入不会送达挂件，需挂到其子窗口 SHELLDLL_DefView。
+        assert_eq!(
+            select_attach_target(0x1017A, 0x10186, 0x1017A, 26100),
+            0x10186
+        );
+        assert_eq!(
+            select_attach_target(0x1017A, 0x10186, 0x1017A, 26300),
+            0x10186
+        );
+        // Win10 22H2 及更早保持原有宿主，兼容旧行为。
+        assert_eq!(
+            select_attach_target(0x1017A, 0x10186, 0x1017A, 19045),
+            0x1017A
+        );
+        // 经典顶层 WorkerW 宿主（host != Progman）保持原逻辑。
+        assert_eq!(select_attach_target(0x200, 0x10186, 0x1017A, 26300), 0x200);
+        // DefView 缺失时回退宿主。
+        assert_eq!(select_attach_target(0x1017A, 0, 0x1017A, 26300), 0x1017A);
+        // 未找到宿主时返回 0。
+        assert_eq!(select_attach_target(0, 0x10186, 0x1017A, 26300), 0);
     }
 }
