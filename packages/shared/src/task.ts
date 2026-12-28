@@ -4,6 +4,14 @@ export const TASK_STATUSES = ['Todo', 'InProgress', 'Done'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const taskStatusSchema = z.enum(['Todo', 'InProgress', 'Done']);
 
+export const TASK_SOURCES = ['manual', 'opencode'] as const;
+export type TaskSource = (typeof TASK_SOURCES)[number];
+export const taskSourceSchema = z.enum(['manual', 'opencode']);
+
+export const TASK_RUN_STATUSES = ['running', 'succeeded', 'failed', 'interrupted'] as const;
+export type TaskRunStatus = (typeof TASK_RUN_STATUSES)[number];
+export const taskRunStatusSchema = z.enum(['running', 'succeeded', 'failed', 'interrupted']);
+
 export const TASK_PRIORITIES = ['Low', 'Medium', 'High'] as const;
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 export const taskPrioritySchema = z.enum(['Low', 'Medium', 'High']);
@@ -23,8 +31,27 @@ export const taskDtoSchema = z.object({
   dueDate: dueDateValueSchema.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  source: taskSourceSchema,
+  activeDetail: z.string().nullable(),
 });
 export type TaskDto = z.infer<typeof taskDtoSchema>;
+
+/** 一次执行记录（OpenCode 会话执行或通过工具完成的任务） */
+export const taskRunDtoSchema = z.object({
+  id: z.number().int().positive(),
+  taskId: z.number().int().positive(),
+  status: taskRunStatusSchema,
+  sessionId: z.string().nullable(),
+  summary: z.string().nullable(),
+  startedAt: z.string(),
+  endedAt: z.string().nullable(),
+});
+export type TaskRunDto = z.infer<typeof taskRunDtoSchema>;
+
+export const taskRunListResponseSchema = z.object({
+  items: z.array(taskRunDtoSchema),
+});
+export type TaskRunListResponse = z.infer<typeof taskRunListResponseSchema>;
 
 const titleSchema = z.string().trim().min(1, '标题不能为空').max(200, '标题不能超过 200 字');
 const descriptionSchema = z.string().trim().max(2000, '描述不能超过 2000 字').nullable().optional();

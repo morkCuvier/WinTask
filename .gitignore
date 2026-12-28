@@ -13,6 +13,9 @@ apps/desktop/src-tauri/resources/
 .env.*
 !.env.example
 
+# local SQLite data (dev)
+apps/api/data/
+
 # local-only development tooling, research & internal docs (not published)
 /.opencode/
 /AGENTS.md

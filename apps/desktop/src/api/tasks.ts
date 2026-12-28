@@ -3,6 +3,7 @@ import type {
   TaskDto,
   TaskListQuery,
   TaskListResponse,
+  TaskRunListResponse,
   TaskStatus,
   UpdateTaskRequest,
 } from '@wintask/shared';
@@ -67,4 +68,8 @@ export function updateTaskStatus(id: number, status: TaskStatus): Promise<TaskDt
 
 export function deleteTask(id: number): Promise<void> {
   return request<void>(`/api/tasks/${id}`, { method: 'DELETE' });
+}
+
+export function getTaskRuns(id: number, signal?: AbortSignal): Promise<TaskRunListResponse> {
+  return request<TaskRunListResponse>(`/api/tasks/${id}/runs`, {}, signal);
 }

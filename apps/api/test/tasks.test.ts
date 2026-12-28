@@ -14,7 +14,7 @@ describe('tasks API', () => {
   });
 
   beforeEach(async () => {
-    await db.execute(sql`TRUNCATE tasks RESTART IDENTITY`);
+    resetTasks();
   });
 
   afterAll(async () => {
@@ -22,12 +22,18 @@ describe('tasks API', () => {
     await closeDb();
   });
 
+  // SQLite 没有 TRUNCATE ... RESTART IDENTITY：清空表并重置 AUTOINCREMENT 计数。
+  function resetTasks() {
+    db.run(sql`DELETE FROM tasks`);
+    db.run(sql`DELETE FROM sqlite_sequence WHERE name = 'tasks'`);
+  }
+
   async function createTask(body: Record<string, unknown>) {
     return app.inject({ method: 'POST', url: '/api/tasks', payload: body });
   }
 
   async function setCreatedAt(id: number, iso: string) {
-    await db.execute(sql`UPDATE tasks SET created_at = ${iso}::timestamptz WHERE id = ${id}`);
+    db.run(sql`UPDATE tasks SET created_at = ${Date.parse(iso)} WHERE id = ${id}`);
   }
 
   it('creates a task with defaults and a Location header', async () => {
@@ -88,7 +94,7 @@ describe('tasks API', () => {
     expect(maxTitle.json().description).toHaveLength(2000);
     expect(maxTitle.json().dueDate).toBeNull();
 
-    await db.execute(sql`TRUNCATE tasks RESTART IDENTITY`);
+    resetTasks();
 
     const emptyTitle = await createTask({ title: '   ' });
     expect(emptyTitle.statusCode).toBe(400);
@@ -287,7 +293,7 @@ describe('tasks API', () => {
   it('enforces the previous_status only-done invariant at the database level', async () => {
     let error: unknown;
     try {
-      await db.execute(
+      db.run(
         sql`INSERT INTO tasks (title, status, previous_status) VALUES ('非法状态', 'Todo', 'InProgress')`,
       );
     } catch (err) {
@@ -296,12 +302,12 @@ describe('tasks API', () => {
     expect(error).toBeDefined();
     const wrapped = error as {
       code?: string;
-      constraint_name?: string;
-      cause?: { code?: string; constraint_name?: string };
+      message?: string;
+      cause?: { code?: string; message?: string };
     };
     const cause = wrapped.cause ?? wrapped;
-    expect(cause.code).toBe('23514');
-    expect(cause.constraint_name).toBe('ck_tasks_previous_status_only_done');
+    expect(cause.code).toBe('SQLITE_CONSTRAINT_CHECK');
+    expect(cause.message).toContain('ck_tasks_previous_status_only_done');
   });
 
   it('PUT fully updates all fields, advances updatedAt with the database clock and returns 404 when missing', async () => {
@@ -314,7 +320,7 @@ describe('tasks API', () => {
     });
     const id = created.json().id;
     const oldUpdatedAt = '2026-01-01T00:00:00.000Z';
-    await db.execute(sql`UPDATE tasks SET updated_at = ${oldUpdatedAt}::timestamptz WHERE id = ${id}`);
+    db.run(sql`UPDATE tasks SET updated_at = ${Date.parse(oldUpdatedAt)} WHERE id = ${id}`);
 
     const res = await app.inject({
       method: 'PUT',
@@ -433,7 +439,7 @@ describe('tasks API', () => {
     expect(res.json()).toMatchObject({ status: 'Todo', previousStatus: null });
 
     const oldUpdatedAt = '2026-01-01T00:00:00.000Z';
-    await db.execute(sql`UPDATE tasks SET updated_at = ${oldUpdatedAt}::timestamptz WHERE id = ${todo.id}`);
+    db.run(sql`UPDATE tasks SET updated_at = ${Date.parse(oldUpdatedAt)} WHERE id = ${todo.id}`);
     res = await patch(todo.id, { status: 'Done' });
     expect(new Date(res.json().updatedAt).getTime()).toBeGreaterThan(new Date(oldUpdatedAt).getTime());
 

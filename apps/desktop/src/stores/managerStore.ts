@@ -3,7 +3,7 @@ import { defineStore } from 'pinia';
 import type { TaskDto, TaskStatus } from '@wintask/shared';
 import { invoke } from '@tauri-apps/api/core';
 import { deleteTask, getTasks, updateTaskStatus } from '../api/tasks';
-import { getErrorMessage, isAbortError, isNotFoundError } from '../api/client';
+import { getErrorMessage, isAbortError, isNotFoundError, setApiBaseUrl } from '../api/client';
 import { emitTasksChangedTo } from '../composables/useTasksChanged';
 import { useDebounce } from '../composables/useDebounce';
 import type { ApiStatus, ManagerStatusFilter } from '../types';
@@ -123,6 +123,10 @@ export const useManagerStore = defineStore('manager', () => {
     try {
       const status = await invoke<ApiStatus>('ensure_api');
       if (status.running) {
+        // 重试后端口可能变化，以 ensure_api 返回的实际基址为准。
+        if (status.baseUrl) {
+          setApiBaseUrl(status.baseUrl);
+        }
         await load();
       } else {
         errorMessage.value = status.message ?? '无法连接到任务服务，请确认后端已启动';

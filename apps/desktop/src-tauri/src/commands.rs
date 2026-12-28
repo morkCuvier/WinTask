@@ -120,6 +120,11 @@ pub async fn ensure_api(app: AppHandle) -> ApiStatus {
 }
 
 #[tauri::command]
+pub async fn get_api_base_url(app: AppHandle) -> Result<String, String> {
+    api_launcher::api_base_url(&app).await
+}
+
+#[tauri::command]
 pub fn exit_app(app: AppHandle) {
     EXITING.store(true, Ordering::SeqCst);
     logging::info("收到退出请求，开始回收自有 API 子进程");

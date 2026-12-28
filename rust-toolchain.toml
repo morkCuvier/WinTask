@@ -1,0 +1,4 @@
+[toolchain]
+# 本机实测 stable = 1.101.0；不写死补丁号，避免 rustup 在离线/受限网络下同步指定版本失败。
+channel = "stable"
+components = ["rustfmt", "clippy"]

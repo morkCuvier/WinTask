@@ -45,12 +45,7 @@ describe('api client', () => {
     fetchMock.mockReset();
     vi.stubGlobal('fetch', fetchMock);
     mockedInvoke.mockReset();
-    mockedInvoke.mockResolvedValue({
-      locked: false,
-      topmost: false,
-      autoStart: false,
-      apiBaseUrl: 'http://127.0.0.1:5099/',
-    });
+    mockedInvoke.mockResolvedValue('http://127.0.0.1:5099/');
     await initApiBaseUrl();
   });
 
@@ -59,7 +54,7 @@ describe('api client', () => {
     vi.unstubAllGlobals();
   });
 
-  it('reads apiBaseUrl from get_settings, strips trailing slash and returns JSON', async () => {
+  it('reads base url from get_api_base_url, strips trailing slash and returns JSON', async () => {
     fetchMock.mockResolvedValue({
       ok: true,
       status: 200,
@@ -69,7 +64,7 @@ describe('api client', () => {
     const result = await request<{ hello: string }>('/api/hello');
 
     expect(result).toEqual({ hello: 'world' });
-    expect(mockedInvoke).toHaveBeenCalledWith('get_settings');
+    expect(mockedInvoke).toHaveBeenCalledWith('get_api_base_url');
     expect(fetchMock).toHaveBeenCalledWith(
       'http://127.0.0.1:5099/api/hello',
       expect.objectContaining({ signal: expect.any(AbortSignal) }),

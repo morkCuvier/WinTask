@@ -1,8 +1,9 @@
-# WinTask
+﻿# WinTask
+Windows 桌面任务挂件 + 完整管理窗口（Tauri 2 + Vue 3 + TypeScript + Fastify 5 + Drizzle ORM + SQLite），并可通过 OpenCode 插件展示/管理 OpenCode 执行中的任务。
 
-Windows 桌面任务挂件 + 完整管理窗口（Tauri 2 + Vue 3 + TypeScript + Fastify 5 + Drizzle ORM + PostgreSQL）。
-
-- 当前进度：**M0~M5 已完成**——后端 7 个接口（16 个测试）、桌面端 Vue 3 双窗口界面（29 个前端单测）、Rust/Tauri 完整壳层（11 个 Rust 单测，设置持久化、API 自动拉起与 Job Object 回收、托盘、WorkerW/Progman/SHELLDLL_DefView 挂靠、默认定位与发布配置校验、日志）、NSIS 安装包构建与安装/卸载/发布运行验证均已通过（已在 Windows 11 26H2 完成核心功能与桌面挂靠回归；Explorer 重启、托盘真实点击、多屏/混合 DPI 切换等人工项待现场复核）
+- 当前进度：**M0~M5 已完成**——后端 7 个公共接口（28 个测试）、桌面端 Vue 3 双窗口界面（29 个前端单测）、OpenCode V2 桥接插件（10 个单测，自动同步会话执行 + `wintask_*` 任务工具）、Rust/Tauri 完整壳层（11 个 Rust 单测，设置持久化、内置 Node 运行时与 API 自动拉起及 Job Object 回收、自动端口选择、托盘、WorkerW/Progman/SHELLDLL_DefView 挂靠、默认定位与发布配置校验、日志）、NSIS 安装包构建与安装/卸载/发布运行验证均已通过（已在 Windows 11 26H2 完成核心功能与桌面挂靠回归；Explorer 重启、托盘真实点击、多屏/混合 DPI 切换等人工项待现场复核）
+- 数据库与运行环境已完成 SQLite 化与零配置改造：目标机不再需要安装 Node.js / PostgreSQL，也无需首次填写配置；数据文件与自动备份保存在用户数据目录
+- OpenCode 集成已落地：OpenCode 会话执行自动同步为 WinTask 任务（待办 / 进行中 / 已完成 + 执行记录），模型也可通过 `wintask_list_tasks` / `wintask_start_task` / `wintask_complete_task` 操作 WinTask 任务
 - 内部设计、验收记录与使用手册仅保留在本地，不随本仓库发布
 
 ## 目录结构
@@ -10,10 +11,11 @@ Windows 桌面任务挂件 + 完整管理窗口（Tauri 2 + Vue 3 + TypeScript +
 ```text
 WinTask/
 ├── apps/
-│   ├── api/                 # Fastify 5 + Drizzle + PostgreSQL 后端
+│   ├── api/                 # Fastify 5 + Drizzle + SQLite 后端
 │   └── desktop/             # Tauri 2 + Vue 3 + Vite + Element Plus + Pinia
 ├── packages/
-│   └── shared/              # @wintask/shared：zod 契约 + TS 类型（前后端唯一来源）
+│   ├── shared/              # @wintask/shared：zod 契约 + TS 类型（前后端唯一来源）
+│   └── opencode-plugin/     # @wintask/opencode-plugin：OpenCode V2 桥接插件（零依赖 ESM）
 ├── pnpm-workspace.yaml
 ├── package.json
 └── pnpm-lock.yaml
@@ -21,60 +23,58 @@ WinTask/
 
 ## 环境要求
 
+### 运行环境（安装包目标机）
+
 | 依赖 | 要求 / 本机实测 |
 |---|---|
 | 系统 | Windows 10 22H2（Build 19045）及以上，x64；本轮已在 Windows 11 26H2（Build 26300.10251）回归 |
-| Node.js | 22+（实测 v24.19.0） |
-| pnpm | 12.x（实测 12.31.0） |
-| Rust | rustup + stable MSVC 工具链（实测 1.101.0） |
+| WebView2 Runtime | Windows 10 1803+ 自带（Windows 11 26H2 实测 159.0.4402.78） |
+
+- 不再需要安装 Node.js、PostgreSQL 或创建数据库；安装包已内置运行 API 的 Node 运行时（`api/node.exe`）与 SQLite（`better-sqlite3`）。
+
+### 构建环境
+
+| 依赖 | 要求 / 本机实测 |
+|---|---|
+| Node.js | 22+（实测 v24.19.0；用于开发/构建，打包时会复制其 `node.exe` 进安装包） |
+| pnpm | 12.x（实测 12.31.0；`packageManager` 已声明，建议先 `corepack enable`；受限网络下安装依赖需配置代理） |
+| Rust | rustup + stable MSVC 工具链（实测 1.101.0；`rust-toolchain.toml` 固定 stable 与 rustfmt/clippy） |
 | Visual Studio | 「使用 C++ 的桌面开发」工作负载 + Windows SDK（Windows 11 实测 VS Professional 2026 22.12.0 / SDK 10.0.26100.0） |
-| PostgreSQL | 18.6（服务运行中） |
 | WebView2 Runtime | Windows 10 1803+ 自带（Windows 11 26H2 实测 159.0.4402.78） |
 
 ## 首次配置
 
 ```powershell
 cd D:\path\to\WinTask
+corepack enable
 pnpm install
 ```
 
-创建数据库（只需一次；使用本机 PostgreSQL 管理员账号）：
-
-```sql
-CREATE DATABASE wintask;
-CREATE DATABASE wintask_test;
-```
-
-配置后端环境变量（真实密码不要提交）：
-
-```powershell
-cd apps\api
-Copy-Item .env.example .env
-# 编辑 .env，把 <password> 替换为本机 postgres 密码：
-# DATABASE_URL=postgres://postgres:<password>@localhost:5432/wintask
-# TEST_DATABASE_URL=postgres://postgres:<password>@localhost:5432/wintask_test
-```
+不需要创建数据库或填写连接串：后端默认使用 SQLite 文件，开发数据在 `apps/api/data/wintask.db`（已被 `.gitignore` 忽略），首次启动自动建库并迁移。可选在 `apps/api/.env` 覆盖 `HOST`、`PORT`、`DATABASE_FILE`（参考 `.env.example`），不创建也能直接运行。
 
 ## 常用命令
 
 在项目根 `WinTask/` 下执行：
 
 ```powershell
-pnpm dev:api        # 启动后端（先自动迁移，再监听 http://127.0.0.1:5080；/api/health、/docs）
+pnpm dev:api        # 启动后端（先备份已有库并自动迁移，再监听 http://127.0.0.1:5080；/api/health、/docs）
 pnpm dev:desktop    # 启动桌面端（pnpm tauri dev；M4 完整壳层，会自动探测并拉起本地 API）
 pnpm typecheck      # 全 workspace TypeScript 类型检查（API + 桌面端含测试）
-pnpm test           # 全部 TS 测试（API 16 个 + 桌面端 29 个，共 45 个）
+pnpm test           # 全部测试（API 28 个 + 桌面端 29 个 + OpenCode 插件 10 个，共 67 个）
 pnpm build          # 构建 API（tsc → apps/api/dist）与桌面端前端（vite → apps/desktop/dist）
+
+# 把 OpenCode 插件安装到全局插件目录（~/.config/opencode/plugins/wintask-bridge）
+pnpm --filter @wintask/opencode-plugin sync-plugin
 ```
 
 后端单独命令（`apps/api`）：
 
 ```powershell
-pnpm --filter @wintask/api dev          # node --import tsx src/server.ts（dotenv 读取 .env）
+pnpm --filter @wintask/api dev          # node --import tsx src/server.ts（dotenv 读取可选 .env）
 pnpm --filter @wintask/api build        # tsc -p tsconfig.build.json
 pnpm --filter @wintask/api start        # node dist/server.js
-pnpm --filter @wintask/api test         # vitest run
-pnpm --filter @wintask/api db:generate  # 修改 src/db/schema.ts 后生成迁移到 apps/api/drizzle/
+pnpm --filter @wintask/api test         # vitest run（内存 SQLite，无需外部数据库）
+pnpm --filter @wintask/api db:generate  # 修改 src/db/schema.ts 后生成 SQLite 迁移到 apps/api/drizzle/
 pnpm --filter @wintask/api db:migrate   # drizzle-kit migrate 应用迁移（API 启动时也会自动迁移）
 ```
 
@@ -90,70 +90,91 @@ pnpm --filter @wintask/desktop tauri build
 安装与首次运行：
 
 - 安装包为按当前用户安装（无需管理员），默认安装到 `%LOCALAPPDATA%\WinTask`。
-- 目标机需安装 Node.js 22+，并运行 PostgreSQL、提前创建 `wintask` 数据库。
-- 首次运行会在 `%APPDATA%\com.wintask.app\api.env` 生成模板并提示填写 `DATABASE_URL`；填写后点击「重试」或重启应用，应用会自动拉起随包 API（资源目录 `api/` 含 `dist`、生产 `node_modules`、`drizzle` 与 `api.env.example`，不包含 `.env`）。
+- 目标机无需安装 Node.js 或 PostgreSQL，也无需首次配置；安装后双击运行即自动拉起随包 API。
+- 数据位置：`%APPDATA%\com.wintask.app\wintask.db`；启动备份在 `%APPDATA%\com.wintask.app\backups\`（保留最近 5 份）。升级/卸载不会删除数据库与备份。
+- 端口：优先 5080（开发时复用外部 `pnpm dev:api` 的 5080 实例）；被其他程序占用时自动选择空闲回环端口，前端自动获取实际端口，无需手工配置。
 - 卸载：运行安装目录下的 `uninstall.exe`（支持静默 `/S`）。
-- 构建脚本细节：`prepare:api` 使用 `pnpm deploy --prod --offline --config.node-linker=hoisted` 生成无 Junction 的独立 `node_modules`，并把 `@wintask/shared` 编译为 JS（Node 不支持对 `node_modules` 下的 TS 源码做类型剥离）。
+- 构建脚本细节：`prepare:api` 使用 `pnpm deploy --prod --offline --config.node-linker=hoisted` 生成无 Junction 的独立 `node_modules`，复制构建机 `node.exe` 到 `resources/api/`，把 `@wintask/shared` 编译为 JS，并用内置 `node.exe` 实际加载一次 `better-sqlite3` 做冒烟校验。
 
-> 说明：`apps/desktop` 已完成 M3 界面与 M4 Rust/Tauri 壳层；`packages/shared` 包含完整任务契约；后端 M1+M2 已完成全部 7 个接口并通过 16 个自动化测试。Rust 壳层位于 `apps/desktop/src-tauri/src/{settings,api_launcher,commands,tray,desktop_host,logging}.rs`，`cargo test` 当前 11 个单测通过。
+> 说明：`apps/desktop` 已完成 M3 界面与 M4 Rust/Tauri 壳层；`packages/shared` 包含完整任务契约；后端 M1+M2 已完成全部 7 个公共接口并通过 16 个接口测试 + 5 个启动备份测试 + 6 个桥接测试 + 1 个迁移升级测试。Rust 壳层位于 `apps/desktop/src-tauri/src/{settings,api_launcher,commands,tray,desktop_host,logging}.rs`，`cargo test` 当前 11 个单测通过。
+
+## OpenCode 集成（任务面板 + 任务工具）
+
+- 插件源码在 `packages/opencode-plugin/`（OpenCode V2 `Plugin.define` 风格，纯 ESM 无依赖）；执行 `pnpm --filter @wintask/opencode-plugin sync-plugin` 复制到 `~/.config/opencode/plugins/wintask-bridge/`，OpenCode 重新加载配置后生效。
+- **自动观察**：插件订阅 `session.execution.started/succeeded/failed/interrupted`、`session.tool.called`、`session.idle`、`session.renamed`、`session.inbox.enqueued`、`permission.asked` 事件，把每个 OpenCode 会话同步成 `source='opencode'` 的 WinTask 任务：
+  - 开始执行 → `InProgress`（挂件/管理窗口显示“OpenCode 执行中”及当前工具/等待确认说明）；成功 → `Done`；失败/中断 → 回到 `Todo` 并保留失败记录；
+  - 排队中的提示词（`inbox.enqueued`）在会话空闲时显示为 `Todo`（“排队等待执行”）；
+  - 每次执行在 `task_runs` 表写入一条记录（状态、会话标识、摘要、开始/结束时间）；管理窗口操作列「记录」可查看该任务的执行历史。
+- **任务工具**：插件注册命名空间 `wintask` 的工具 `wintask_list_tasks`、`wintask_start_task`、`wintask_complete_task`，模型可列出 WinTask 待办/进行中任务、认领开始（置为进行中）并完成（置为已完成并写一条执行记录）；也可直接使用挂件里手动创建的任务。
+- **桥接发现与安全**：API 启动监听后把实际端口、随机令牌和进程号写入数据库同目录的 `bridge.json`（安装版 `%APPDATA%\com.wintask.app\bridge.json`，开发版 `apps/api/data/bridge.json`）；`/api/bridge/*` 校验 `Authorization: Bearer <token>`，仅接受本机回环调用。插件读取该文件，WinTask 未运行或文件缺失时静默跳过，不影响 OpenCode。
+  - 开发环境想指定其他文件时可用环境变量 `WINTASK_BRIDGE_FILE` 或插件选项 `bridgeFile`（`opencode.jsonc` 的 `plugins` 对象形式）；也可用 `enabled: false` 关闭。
+- **桥接接口**（`/api/bridge`，Bearer 令牌）：
+  - `PUT /opencode/sessions/:sessionId`（创建/更新会话任务：标题、说明、状态、实时说明）
+  - `POST /opencode/sessions/:sessionId/runs/start`、`POST /opencode/sessions/:sessionId/runs/end`（幂等执行记录与状态收尾）
+  - `GET /tasks`（按状态/来源/关键词列出）、`POST /tasks/:id/start`、`POST /tasks/:id/complete`
+  - 公共查询：`GET /api/tasks/:id/runs` 返回执行记录（按开始时间倒序）。
+- **前端刷新**：OpenCode 桥接写入不经过 Tauri 窗口，挂件每 2 秒、管理窗口显示时每 3 秒轮询一次（错误态下不轮询，避免打断报错提示）；挂件任务行显示 OpenCode 来源标签与实时说明，管理窗口标题下同样展示。
 
 ## 桌面端 Rust 壳层（M4）
 
-- `settings.rs`：`settings.json`（camelCase）持久化、损坏 JSON 备份 `.bak`、`apiBaseUrl` 仅允许回环 HTTP 并规范化。
-- `api_launcher.rs`：single-flight `ensure_api`；`/api/health` 800ms 探测；Node 22+ 检查；开发构建拉起 `node --import tsx src/server.ts`；轮询 200ms × 40 次；`api.log` 5MB 轮转；Windows Job Object（`KILL_ON_JOB_CLOSE`）防孤儿；外部已有 API 复用且不关闭；发布构建分支支持 `api.env` 模板复制与 `ENV_FILE`/`MIGRATIONS_DIR`。
+- `settings.rs`：`settings.json`（camelCase）持久化、损坏 JSON 备份 `.bak`；已移除 `apiBaseUrl`（旧文件中的该字段会被忽略）。
+- `api_launcher.rs`：single-flight `ensure_api`；`/api/health` 800ms 探测；发布版优先使用随包内置 `api/node.exe`，缺失时回退系统 Node 并校验 22+；开发构建拉起 `node --import tsx src/server.ts`；轮询 200ms × 40 次；`api.log` 5MB 轮转；Windows Job Object（`KILL_ON_JOB_CLOSE`）防孤儿；开发模式复用 5080 上已运行的外部 API（`owned=false`）且不关闭，发布版始终拉起自有 API 并写入用户数据目录；端口优先 5080，被占用时由系统分配空闲回环端口，`get_api_base_url` 与 `ensure_api` 返回实际基址；发布版通过 `DATABASE_FILE` / `MIGRATIONS_DIR` 指向 `%APPDATA%\com.wintask.app\wintask.db` 与资源目录的迁移，不再生成/读取 `api.env`。
 - `desktop_host.rs`：桌面图标宿主/视图挂靠，owner 模式（`WS_POPUP` + `WS_EX_TOOLWINDOW`）；隐藏顶层辅助窗口接收 `TaskbarCreated` / `WM_DISPLAYCHANGE`；Explorer 重启后以新 label `widget2…` 重建挂件；主屏右上角默认定位与越界归位。Windows 11 24H2+（build ≥ 26100）的 `Progman` 直接包含 `SHELLDLL_DefView` 与背景 `WorkerW`：实测挂到 `Progman` 时挂件可见、命中测试指向 WebView2，但真实鼠标事件不会送达；改为挂到 `SHELLDLL_DefView` 后真实点击/输入/拖拽恢复正常，旧系统保持挂原顶层宿主。置顶/桌面层往返切换正常。
 - `tray.rs`：托盘 tooltip「任务管理」，菜单「显示/隐藏挂件 / 打开完整窗口 / 退出」，左键打开管理窗口。
-- `commands.rs`：`get_settings`、`set_locked`、`set_topmost`、`set_autostart`（与系统实际状态同步）、`get_desktop_state`、`get_widget_label`、`show_manager`、`toggle_widget`、`ensure_api`、`exit_app`；管理窗口关闭拦截为隐藏并发出 `manager-hidden`，挂件关闭在退出前一律拦截。
-- `logging.rs`：`wintask.log` 5MB × 3 份轮转；不记录任务正文与数据库密码。
-- 运行期文件：设置 `%APPDATA%\com.wintask.app\settings.json`；日志 `%LOCALAPPDATA%\com.wintask.app\logs\wintask.log` 与 `api.log`。
-- Windows 11 26H2（Build 26300.10251）回归记录（2026-12-28）：Progman 挂靠、置顶/桌面层往返、快速添加/勾选/取消/编辑/删除/搜索、跨窗口同步、管理窗口关闭隐藏、锁定位置、自启动同步、单实例、第二实例唤醒、API 自动拉起与退出回收已通过；NSIS 重新打包并完成静默安装/卸载、发布模式首次运行 `api.env` 模板、仅填 `DATABASE_URL` 自动拉起随包 API、无窗口状态默认右上角定位、强杀进程后的 Job Object 回收、挂件显隐切换验证；修复了无窗口状态时未使用主屏右上角默认定位（首次启动落在系统级联位置）以及发布版仅填 `DATABASE_URL` 时被 `TEST_DATABASE_URL` 的 `<password>` 占位符阻塞两个问题；并在真实鼠标回归（Win32 `WindowFromPoint`/`SendInput` + CDP 事件监听）中发现 Win11 26H2 下挂在 `Progman` 的挂件虽可见且命中测试指向其 WebView2，但真实鼠标事件不会送达（仅 CDP 注入的 DOM 点击有效），修复为 Win11 24H2+ 挂到 `SHELLDLL_DefView`（旧系统保留原宿主），真实点击/输入框聚焦/解锁/拖拽/锁定与置顶往返均复测通过。Explorer 重启、托盘真实点击、多屏/混合 DPI 切换未在本次回归中执行，仍待现场人工复核。
+- `commands.rs`：`get_settings`、`set_locked`、`set_topmost`、`set_autostart`（与系统实际状态同步）、`get_desktop_state`、`get_widget_label`、`show_manager`、`toggle_widget`、`ensure_api`、`get_api_base_url`、`exit_app`；管理窗口关闭拦截为隐藏并发出 `manager-hidden`，挂件关闭在退出前一律拦截。
+- `logging.rs`：`wintask.log` 5MB × 3 份轮转；不记录任务正文与数据库内容。
+- 运行期文件：设置 `%APPDATA%\com.wintask.app\settings.json`；数据库 `%APPDATA%\com.wintask.app\wintask.db`；备份 `%APPDATA%\com.wintask.app\backups\`；桥接发现 `%APPDATA%\com.wintask.app\bridge.json`（含本次端口与令牌）；日志 `%LOCALAPPDATA%\com.wintask.app\logs\wintask.log` 与 `api.log`。
+- Windows 11 26H2（Build 26300.10251）回归记录（2026-12-28）：Progman 挂靠、置顶/桌面层往返、快速添加/勾选/取消/编辑/删除/搜索、跨窗口同步、管理窗口关闭隐藏、锁定位置、自启动同步、单实例、第二实例唤醒、API 自动拉起与退出回收已通过；NSIS 重新打包并完成静默安装/卸载、无窗口状态默认右上角定位、强杀进程后的 Job Object 回收、挂件显隐切换验证；并在真实鼠标回归（Win32 `WindowFromPoint`/`SendInput` + CDP 事件监听）中发现 Win11 26H2 下挂在 `Progman` 的挂件虽可见且命中测试指向其 WebView2，但真实鼠标事件不会送达（仅 CDP 注入的 DOM 点击有效），修复为 Win11 24H2+ 挂到 `SHELLDLL_DefView`（旧系统保留原宿主），真实点击/输入框聚焦/解锁/拖拽/锁定与置顶往返均复测通过。Explorer 重启、托盘真实点击、多屏/混合 DPI 切换未在本次回归中执行，仍待现场人工复核。
 - 真实运行已验证：Tauri 启动时自动拉起 API（`owned=true`，health 200 后挂件加载）；强制结束 `wintask.exe` 后 Job Object 自动回收 API 子进程（无孤儿、5080 释放）；外部已运行 API 被复用（`owned=false`）且应用退出后仍存活；菜单置顶开关 detach/reattach 往返并在菜单显示「置顶悬浮 / 桌面层」；锁定与设置重启后保持；正常退出回收自有进程并写日志。
 
 ## 桌面端（M3）
 
-- 入口：`src/main.ts` 启动先 `initApiBaseUrl()`（`invoke('get_settings')`）再挂载；`App.vue` 按 `getCurrentWindow().label` 分流 `widget*` / `manager`。
+- 入口：`src/main.ts` 启动先 `initApiBaseUrl()`（`invoke('get_api_base_url')`，取 Rust 解析出的实际端口）再挂载；`App.vue` 按 `getCurrentWindow().label` 分流 `widget*` / `manager`。
 - API 客户端：`src/api/client.ts`（10s 超时、外部 `AbortSignal` 手动联动、ProblemDetails → `ApiError`、204）、`src/api/tasks.ts`（`@wintask/shared` 类型）。
-- 状态：Pinia Setup Stores `widgetStore`（`ensure_api` → 未完成前 50 条、快速添加、乐观勾选回滚、定向通知、请求取消/序号）与 `managerStore`（懒加载、隐藏置脏、300ms 搜索防抖、分页与页码收敛、CRUD 后刷新与定向通知）。
+- 状态：Pinia Setup Stores `widgetStore`（`ensure_api` → 未完成前 50 条、快速添加、乐观勾选回滚、定向通知、请求取消/序号）与 `managerStore`（懒加载、隐藏置脏、300ms 搜索防抖、分页与页码收敛、CRUD 后刷新与定向通知）；`ensure_api` 返回的 `baseUrl` 会在成功后更新前端基址，重试换端口也能继续工作。
 - 视图/组件：`WidgetView`、`ManagerView` 及 `TaskRow`、`TaskEditDialog`、`ConfirmDialog`、`WidgetMenu`、`StatusTag`、`PriorityDot`、`ErrorBar`；`useTasksChanged` 通过 `emitTo` 只定向另一个窗口，目标为挂件时先取 `get_widget_label`。
 - 事件：`tasks-changed`、`widget-shown`、`manager-shown`、`manager-hidden`；`clawdcursor` + WebView2 CDP 已完成真实窗口 UI 冒烟（挂件加载/快速添加/勾选、管理窗口懒加载/新建/搜索/删除、跨窗口同步、菜单置顶状态切换）。
 
-## 当前 API（M1 + M2，后端已完成）
+## 当前 API（M1 + M2，SQLite 版）
 
-- 迁移文件位于 `apps/api/drizzle/`；API 启动时自动执行迁移，也可用 `pnpm --filter @wintask/api db:migrate` 手动应用。
+- 迁移文件位于 `apps/api/drizzle/`（SQLite 方言）；API 启动时先对已有数据库文件做一次自动备份，再自动执行迁移，也可用 `pnpm --filter @wintask/api db:migrate` 手动应用。
 - 已实现：
   - `GET /api/health`（不查数据库）
   - `GET /api/tasks`（`status` 可重复传、`q` 搜索、`page`、`pageSize`；固定排序与分页）
   - `GET /api/tasks/:id`
   - `POST /api/tasks`（201 + `Location`；默认 `Todo`/`Medium`/`previousStatus: null`；`description` trim 后为空落库 `NULL`）
-  - `PUT /api/tasks/:id`（事务内 `SELECT ... FOR UPDATE` 后全量更新；`previousStatus` 按状态流转规则维护）
+  - `PUT /api/tasks/:id`（`IMMEDIATE` 写事务内读旧值后全量更新；`previousStatus` 按状态流转规则维护）
   - `PATCH /api/tasks/:id/status`（单条原子 `UPDATE ... CASE` 维护 `previous_status`）
   - `DELETE /api/tasks/:id`（204 空 body；不存在 404）
+  - `GET /api/tasks/:id/runs`（返回该任务的执行记录，按开始时间倒序）
+- 任务 DTO 新增 `source`（`manual` / `opencode`）与 `activeDetail`（进行中实时说明，可为 `null`）；`task_runs` 表保存每次执行记录（`status` 为 `running/succeeded/failed/interrupted`、`sessionId`、`summary`、`startedAt`、`endedAt`），`tasks` 表新增 `external_id`（OpenCode 会话标识）与 `(source, external_id)` 唯一索引。
 - 状态流转：非 Done → Done 记录原状态；Done → Done 保持；Done → 非 Done 清空；新建即 Done 为 `null`；客户端取消完成时取 `previousStatus ?? 'Todo'`。
-- 所有写接口的 `updated_at` 由数据库 `now()` 维护；校验失败/404/500 统一返回 `application/problem+json` 的 ProblemDetails；开发环境 Swagger UI 位于 `/docs`。
+- 桥接接口（`/api/bridge/*`，需要 `Authorization: Bearer <bridge.json 中的 token>`）用于 OpenCode 插件，详见「OpenCode 集成」章节。
+- 所有写接口的 `updated_at` 由数据库毫秒时间戳表达式维护；搜索使用 `LIKE ... ESCAPE '\'` 保留 `%`/`_`/`\` 字面量匹配（ASCII 大小写不敏感）；排序为未完成优先、截止日期升序且空值最后、创建时间与 id 降序。
+- 数据库级约束：标题非空与长度 ≤ 200、描述长度 ≤ 2000、状态/优先级枚举、`previous_status` 仅 Done 可非空（`ck_tasks_previous_status_only_done`）。
+- 校验失败/404/500 统一返回 `application/problem+json` 的 ProblemDetails；开发环境 Swagger UI 位于 `/docs`。
 
 ## 测试说明
 
 - 测试框架：Vitest。
-- 后端：`apps/api` 使用 `fastify.inject()`（不监听端口），测试库为 `wintask_test`（`TEST_DATABASE_URL`）；`test/setup.ts` 强制切到测试库，禁止连接 `wintask`；`beforeAll` 调用 `runMigrations()`，`beforeEach` 执行 `TRUNCATE tasks RESTART IDENTITY`。
-- 后端 16 个测试覆盖 T-01~T-16：`/api/health`、POST 默认值/显式字段/只读 `previousStatus`/字段边界与非法值/空描述归一化、列表固定排序与 tiebreaker/多值与单值 status/搜索大小写与 `%` `_` 转义/分页、GET 单条与 404、PUT 全字段更新与 `updatedAt` 严格递增及 400/404、PUT 与 PATCH 状态流转一致、PATCH 全状态流转与 400/404、DELETE 204 后再 GET/DELETE 404、ProblemDetails 错误格式、CORS、数据库 `previous_status` 不变式。
-- 桌面端 29 个测试（`apps/desktop`，happy-dom，`pnpm --filter @wintask/desktop test`）覆盖前端单测：`utils/date` 本地日期/逾期/临期/跨年/格式化边界（7）；`api/client` 基址、超时、外部取消、网络失败、ProblemDetails、204（5）；`widgetStore` 初始化等待 ensure_api、快速添加、乐观勾选回滚、自身事件忽略、删除 404（9）；`managerStore` 懒加载、隐藏置脏、页码收敛、afterCreated/afterEdited、取消静默、300ms 防抖、定向通知（8）。
-- Rust 11 个测试（`apps/desktop/src-tauri`，`cargo test`）：`settings.rs` 默认值与 camelCase 序列化、回环 API 地址校验/规范化、损坏 JSON 备份 `.bak` 回默认、非法 `apiBaseUrl` 回落与保存往返；`api_launcher.rs` health JSON 严格校验、Node 主版本解析、回环 URL/端口提取、发布版 `DATABASE_URL` 校验（不被测试库占位符阻塞）；`desktop_host.rs` 窗口状态文件识别（完整 / 缺失 / 损坏 / 无 `widget` / 字段不完整）、Win11 24H2+ 挂靠目标选择（`SHELLDLL_DefView` 与旧宿主回退）。
-- 质量门禁：`cargo fmt --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test`。
+- 后端：`apps/api` 使用 `fastify.inject()`（不监听端口），测试库为内存 SQLite（`test/setup.ts` 设置 `DATABASE_FILE=:memory:`、`BRIDGE_TOKEN=test-bridge-token`，不需要 PostgreSQL 或 `TEST_DATABASE_URL`）；`beforeAll` 调用 `runMigrations()`，`beforeEach` 清空 `task_runs`/`tasks` 并重置 `sqlite_sequence`。
+- 后端 28 个测试：16 个接口行为测试覆盖 T-01~T-16（`/api/health`、POST 默认值/显式字段/只读 `previousStatus`/字段边界与非法值/空描述归一化、列表固定排序与 tiebreaker/多值与单值 status/搜索大小写与 `%` `_` 转义/分页、GET 单条与 404、PUT 全字段更新与 `updatedAt` 递增及 400/404、PUT 与 PATCH 状态流转一致、PATCH 全状态流转与 400/404、DELETE 204 后再 GET/DELETE 404、ProblemDetails 错误格式、CORS、数据库 `previous_status` 不变式）；5 个启动备份测试（测试/内存库跳过、仅已含 tasks 表的库才备份、备份内容一致、保留最新 5 份并忽略无关文件、备份目录推导）；6 个桥接测试（Bearer 令牌校验、会话任务幂等 upsert 与状态流转、执行开始/结束/历史/幂等、多插件实例重复事件去重、缺少开始事件的收尾容错、任务工具接口与 404）；1 个迁移升级测试（含数据的 0000 库升级到 0001 后保留旧任务并补齐新列与 `task_runs` 表）。
+- 桌面端 29 个测试（`apps/desktop`，happy-dom，`pnpm --filter @wintask/desktop test`）覆盖前端单测：`utils/date` 本地日期/逾期/临期/跨年/格式化边界（7）；`api/client` 基址（`get_api_base_url`）、超时、外部取消、网络失败、ProblemDetails、204（5）；`widgetStore` 初始化等待 ensure_api、快速添加、乐观勾选回滚、自身事件忽略、删除 404（9）；`managerStore` 懒加载、隐藏置脏、页码收敛、afterCreated/afterEdited、取消静默、300ms 防抖、定向通知（8）。
+- OpenCode 插件 10 个测试（`packages/opencode-plugin`，`node --test`）：标题提取、桥接信息校验与路径解析、桥接文件缺失降级、文本截断、事件同步（执行开始/工具调用/失败）、排队提示词/重命名/成功收尾、`wintask_*` 工具接口调用、WinTask 未运行时的友好提示。
+- Rust 11 个测试（`apps/desktop/src-tauri`，`cargo test`）：`settings.rs` 默认值与 camelCase 序列化、旧 `apiBaseUrl` 忽略与保存往返、损坏 JSON 备份 `.bak` 回默认；`api_launcher.rs` health JSON 严格校验、Node 主版本解析、内置 Node 优先与系统 Node 回退、首选端口被占用时选空闲端口、回环基址格式化；`desktop_host.rs` 窗口状态文件识别（完整 / 缺失 / 损坏 / 无 `widget` / 字段不完整）、Win11 24H2+ 挂靠目标选择（`SHELLDLL_DefView` 与旧宿主回退）。
+- 质量门禁：`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo fmt --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test`。
 
-## 数据备份（当前阶段手动）
+## 数据备份（自动）
 
-```powershell
-# 手动备份（示例；按本机 psql/pg_dump 路径调整，并确保 PATH 可找到 pg_dump）
-pg_dump -U postgres -h localhost -d wintask -f wintask-backup.sql
-```
-
-本期不做自动备份；恢复前请确认目标库。
+- API 每次启动时，如果数据库文件已存在且不是测试/内存库，会使用 better-sqlite3 在线备份 API 导出到 `%APPDATA%\com.wintask.app\backups\wintask-YYYYMMDD-HHmmss-SSS.db`，并只保留最近 5 份；备份失败只记录日志，不阻塞启动。
+- 开发环境数据库与备份位于 `apps/api/data/wintask.db` 与 `apps/api/data/backups/`（整个 `apps/api/data/` 已被 `.gitignore` 忽略）。
+- 手动恢复：退出 WinTask 后，把选定的备份文件复制覆盖 `%APPDATA%\com.wintask.app\wintask.db`，删除同目录残留的 `wintask.db-wal`、`wintask.db-shm`，再启动应用。
 
 ## 日志与排障
 
-- 手动运行 API（`pnpm dev:api`）日志输出到控制台；通过桌面端拉起时，pino 输出写入 `%LOCALAPPDATA%\com.wintask.app\logs\api.log`（5MB 轮转 1 份）。
+- 手动运行 API（`pnpm dev:api`）日志输出到控制台；通过桌面端拉起时，pino 输出写入 `%LOCALAPPDATA%\com.wintask.app\logs\api.log`（5MB 轮转 1 份）；启动器日志会记录实际端口与使用的 Node 来源（内置/系统）。
 - 桌面壳层日志写入 `%LOCALAPPDATA%\com.wintask.app\logs\wintask.log`（5MB 保留 3 份）；设置文件位于 `%APPDATA%\com.wintask.app\settings.json`。
-- `.env`、`api.env` 和数据库密码不得写入文档或提交到 Git。
+- 数据库文件、备份与日志均不含（也不应写入）任何密码或密钥。
 
 ## 相关文档
 

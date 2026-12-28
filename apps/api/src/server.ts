@@ -13,8 +13,11 @@ import {
 } from 'fastify-type-provider-zod';
 import { env } from './env.js';
 import { HttpError, problemDetailsBody, type FieldErrors } from './errors.js';
+import { removeBridgeInfo, writeBridgeInfo } from './bridgeInfo.js';
+import { runStartupBackup } from './db/backup.js';
 import { closeDb } from './db/client.js';
 import { runMigrations } from './db/migrate.js';
+import { bridgeRoutes } from './routes/bridge.js';
 import { healthRoutes } from './routes/health.js';
 import { taskRoutes } from './routes/tasks.js';
 
@@ -103,6 +106,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   await app.register(healthRoutes, { prefix: '/api' });
   await app.register(taskRoutes, { prefix: '/api' });
+  await app.register(bridgeRoutes, { prefix: '/api/bridge' });
 
   return app;
 }
@@ -111,9 +115,16 @@ async function start() {
   let app: FastifyInstance | undefined;
   try {
     app = await buildApp();
+    // 迁移前先备份已有数据库，备份失败不阻塞启动。
+    await runStartupBackup(app.log);
     await runMigrations();
     app.log.info('数据库迁移完成');
     await app.listen({ host: env.HOST, port: env.PORT });
+    const address = app.server.address();
+    const port = typeof address === 'object' && address ? address.port : env.PORT;
+    writeBridgeInfo(port);
+    app.log.info(`本地桥接信息已写入（port=${port}）`);
+    process.once('exit', removeBridgeInfo);
   } catch (err) {
     if (app) {
       app.log.error(err, 'WinTask API 启动失败');

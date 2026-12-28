@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { migrate } from 'drizzle-orm/postgres-js/migrator';
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { db } from './client.js';
 
 // 默认读取 apps/api/drizzle（源码 src/db 与构建产物 dist/db 均位于 apps/api 下两层）；
@@ -11,5 +11,5 @@ export async function runMigrations(): Promise<void> {
   const migrationsFolder = process.env.MIGRATIONS_DIR
     ? path.resolve(process.env.MIGRATIONS_DIR)
     : defaultMigrationsFolder;
-  await migrate(db, { migrationsFolder });
+  migrate(db, { migrationsFolder });
 }

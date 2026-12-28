@@ -1,10 +1,12 @@
 //! 后端探测 / 拉起 / 日志重定向 / Job Object 回收。
 //!
 //! `ensure_api` 通过异步互斥锁保证 single-flight；只回收自己拉起的子进程，
-//! 外部已运行的 API 直接复用且不关闭。
+//! 外部已运行的 API 直接复用且不关闭。端口优先 5080，被占用时自动选择空闲端口；
+//! 发布模式优先使用安装包内置的 `api/node.exe`，缺失时回退系统 Node.js 22+。
 
-use std::ffi::c_void;
+use std::ffi::{OsStr, c_void};
 use std::fs::{self, OpenOptions};
+use std::net::{Ipv4Addr, TcpListener};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -24,29 +26,52 @@ use windows::Win32::System::JobObjects::{
 use windows::core::PCWSTR;
 
 use crate::logging;
-use crate::settings::{Settings, parse_loopback_endpoint};
+use crate::settings::DEFAULT_API_PORT;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const API_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
 const PROBE_TIMEOUT_MS: u64 = 800;
 const POLL_INTERVAL_MS: u64 = 200;
 const POLL_ATTEMPTS: u32 = 40;
-const INVALID_API_URL_MESSAGE: &str =
-    "API 地址不合法，仅支持本机 http://127.0.0.1 或 http://localhost";
 const NODE_MISSING_MESSAGE: &str = "未检测到 Node.js 22+，请先安装后重试";
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ApiStatus {
     pub running: bool,
     pub owned: bool,
     pub message: Option<String>,
+    /// 本次运行实际使用的 API 基址（camelCase 序列化为 baseUrl）；重试后端口变化时前端据此更新。
+    pub base_url: String,
 }
 
-fn status(running: bool, owned: bool, message: Option<String>) -> ApiStatus {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Endpoint {
+    port: u16,
+    base_url: String,
+}
+
+impl Endpoint {
+    fn for_port(port: u16) -> Self {
+        Self {
+            port,
+            base_url: format!("http://127.0.0.1:{port}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NodeRuntime {
+    program: PathBuf,
+    is_bundled: bool,
+}
+
+fn status(endpoint: &Endpoint, running: bool, owned: bool, message: Option<String>) -> ApiStatus {
     ApiStatus {
         running,
         owned,
         message,
+        base_url: endpoint.base_url.clone(),
     }
 }
 
@@ -70,6 +95,7 @@ struct LauncherInner {
     child: Option<Child>,
     job: Option<JobHandle>,
     owned: bool,
+    endpoint: Option<Endpoint>,
 }
 
 pub struct ApiLauncherState {
@@ -96,7 +122,39 @@ pub fn parse_node_major(version: &str) -> Option<u32> {
     trimmed.split('.').next()?.parse::<u32>().ok()
 }
 
-fn hidden_command(program: &str) -> Command {
+/// 内置 Node 存在即优先使用；否则回退系统 Node 并校验主版本 ≥ 22。
+fn select_node_runtime(
+    bundled: Option<PathBuf>,
+    system_version: Option<String>,
+) -> Result<NodeRuntime, String> {
+    if let Some(program) = bundled {
+        return Ok(NodeRuntime {
+            program,
+            is_bundled: true,
+        });
+    }
+    match system_version.as_deref().and_then(parse_node_major) {
+        Some(major) if major >= 22 => Ok(NodeRuntime {
+            program: PathBuf::from("node"),
+            is_bundled: false,
+        }),
+        _ => Err(NODE_MISSING_MESSAGE.to_string()),
+    }
+}
+
+/// 优先返回 preferred 端口，被占用时由系统分配一个空闲回环端口。
+fn pick_free_port(preferred: u16) -> Result<u16, String> {
+    if TcpListener::bind((Ipv4Addr::LOCALHOST, preferred)).is_ok() {
+        return Ok(preferred);
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|err| err.to_string())?;
+    listener
+        .local_addr()
+        .map(|addr| addr.port())
+        .map_err(|err| err.to_string())
+}
+
+fn hidden_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command.creation_flags(CREATE_NO_WINDOW);
     command
@@ -143,6 +201,12 @@ fn cleanup_locked(inner: &mut LauncherInner) {
     inner.owned = false;
 }
 
+/// 失败重试时丢弃已选端口，下次重新探测/选择。
+fn cleanup_and_reset_endpoint(inner: &mut LauncherInner) {
+    cleanup_locked(inner);
+    inner.endpoint = None;
+}
+
 async fn probe_health(base_url: &str) -> bool {
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_millis(PROBE_TIMEOUT_MS))
@@ -180,66 +244,40 @@ fn rotate_api_log(path: &Path) {
     let _ = fs::rename(path, backup);
 }
 
-/// 检查 api.env 是否已填写可用的 DATABASE_URL；测试库占位符不应阻塞发布版启动。
-#[allow(dead_code)] // 发布模式路径与单测使用，开发构建不调用
-fn has_usable_database_url(content: &str) -> bool {
-    content.lines().any(|line| {
-        let Some(value) = line.trim().strip_prefix("DATABASE_URL=") else {
-            return false;
-        };
-        let value = value.trim();
-        !value.is_empty() && !value.contains("<password>")
-    })
-}
-
-#[cfg(not(debug_assertions))]
-fn prepare_release_env(app: &AppHandle) -> Result<Option<String>, String> {
-    let config_dir = app.path().app_config_dir().map_err(|err| err.to_string())?;
-    let env_path = config_dir.join("api.env");
-    if !env_path.exists() {
-        let resource_api = app
-            .path()
-            .resource_dir()
-            .map_err(|err| err.to_string())?
-            .join("api");
-        let template = resource_api.join("api.env.example");
-        fs::create_dir_all(&config_dir).map_err(|err| err.to_string())?;
-        fs::copy(&template, &env_path)
-            .map_err(|err| format!("无法生成 API 配置文件模板 {}：{err}", env_path.display()))?;
-        return Ok(Some(format!(
-            "已生成 API 配置文件模板 {}，请填写 DATABASE_URL 后重试",
-            env_path.display()
-        )));
+/// 解析本次运行使用的 API 端点：缓存优先；其次复用 5080 上健康的外部 WinTask API；
+/// 否则 5080 可用就用 5080，被占用则由系统分配空闲端口。调用方必须持有 gate。
+async fn resolve_endpoint(state: &ApiLauncherState) -> Result<Endpoint, String> {
+    if let Some(endpoint) = state
+        .inner
+        .lock()
+        .expect("api launcher lock poisoned")
+        .endpoint
+        .clone()
+    {
+        return Ok(endpoint);
     }
 
-    // 只校验 DATABASE_URL 自身是否填写；TEST_DATABASE_URL 的占位符不应阻塞发布版启动。
-    let content = fs::read_to_string(&env_path)
-        .map_err(|err| format!("无法读取 API 配置文件 {}：{err}", env_path.display()))?;
-    if !has_usable_database_url(&content) {
-        return Ok(Some(format!(
-            "已生成 API 配置文件模板 {}，请填写 DATABASE_URL 后重试",
-            env_path.display()
-        )));
+    // 仅开发模式复用 5080 上已运行的外部 WinTask API（pnpm dev:api）；
+    // 发布版始终拉起自带 API，保证数据写入用户数据目录并触发启动备份。
+    let preferred = Endpoint::for_port(DEFAULT_API_PORT);
+    if cfg!(debug_assertions) && probe_health(&preferred.base_url).await {
+        let mut inner = state.inner.lock().expect("api launcher lock poisoned");
+        inner.endpoint = Some(preferred.clone());
+        return Ok(preferred);
     }
-    Ok(None)
+
+    let port = pick_free_port(DEFAULT_API_PORT)?;
+    let endpoint = Endpoint::for_port(port);
+    let mut inner = state.inner.lock().expect("api launcher lock poisoned");
+    inner.endpoint = Some(endpoint.clone());
+    Ok(endpoint)
 }
 
-#[cfg(debug_assertions)]
-fn prepare_release_env(_app: &AppHandle) -> Result<Option<String>, String> {
-    Ok(None)
-}
-
-async fn ensure_api_inner(app: &AppHandle, state: &ApiLauncherState) -> ApiStatus {
-    let settings = {
-        let settings_state = app.state::<Mutex<Settings>>();
-        let guard = settings_state.lock().expect("settings lock poisoned");
-        guard.clone()
-    };
-
-    let Some(endpoint) = parse_loopback_endpoint(&settings.api_base_url) else {
-        return status(false, false, Some(INVALID_API_URL_MESSAGE.to_string()));
-    };
-
+async fn ensure_api_inner(
+    app: &AppHandle,
+    state: &ApiLauncherState,
+    endpoint: &Endpoint,
+) -> ApiStatus {
     let existing_owned = {
         let mut inner = state.inner.lock().expect("api launcher lock poisoned");
         match inner.child.as_mut() {
@@ -258,7 +296,7 @@ async fn ensure_api_inner(app: &AppHandle, state: &ApiLauncherState) -> ApiStatu
     };
 
     if probe_health(&endpoint.base_url).await {
-        return status(true, existing_owned, None);
+        return status(endpoint, true, existing_owned, None);
     }
 
     {
@@ -266,31 +304,44 @@ async fn ensure_api_inner(app: &AppHandle, state: &ApiLauncherState) -> ApiStatu
         cleanup_locked(&mut inner);
     }
 
-    let Some(node_version) = run_node_version() else {
-        return status(false, false, Some(NODE_MISSING_MESSAGE.to_string()));
+    // 发布模式优先使用随包内置的 node.exe；开发模式始终使用系统 Node 跑 tsx。
+    let bundled = if cfg!(debug_assertions) {
+        None
+    } else {
+        app.path()
+            .resource_dir()
+            .ok()
+            .map(|dir| dir.join("api").join("node.exe"))
+            .filter(|path| path.is_file())
     };
-    let Some(major) = parse_node_major(&node_version) else {
-        return status(false, false, Some(NODE_MISSING_MESSAGE.to_string()));
+    let system_version = if bundled.is_none() {
+        run_node_version()
+    } else {
+        None
     };
-    if major < 22 {
-        return status(false, false, Some(NODE_MISSING_MESSAGE.to_string()));
-    }
-
-    if let Some(message) = match prepare_release_env(app) {
-        Ok(message) => message,
-        Err(message) => return status(false, false, Some(message)),
-    } {
-        return status(false, false, Some(message));
-    }
+    let node = match select_node_runtime(bundled, system_version) {
+        Ok(node) => node,
+        Err(message) => return status(endpoint, false, false, Some(message)),
+    };
 
     let log_dir = match api_log_dir(app) {
         Ok(dir) => dir,
         Err(err) => {
-            return status(false, false, Some(format!("无法定位 API 日志目录：{err}")));
+            return status(
+                endpoint,
+                false,
+                false,
+                Some(format!("无法定位 API 日志目录：{err}")),
+            );
         }
     };
     if let Err(err) = fs::create_dir_all(&log_dir) {
-        return status(false, false, Some(format!("无法创建 API 日志目录：{err}")));
+        return status(
+            endpoint,
+            false,
+            false,
+            Some(format!("无法创建 API 日志目录：{err}")),
+        );
     }
     let log_path = log_dir.join("api.log");
     rotate_api_log(&log_path);
@@ -298,6 +349,7 @@ async fn ensure_api_inner(app: &AppHandle, state: &ApiLauncherState) -> ApiStatu
         Ok(file) => file,
         Err(err) => {
             return status(
+                endpoint,
                 false,
                 false,
                 Some(format!(
@@ -310,11 +362,16 @@ async fn ensure_api_inner(app: &AppHandle, state: &ApiLauncherState) -> ApiStatu
     let stderr_file = match log_file.try_clone() {
         Ok(file) => file,
         Err(err) => {
-            return status(false, false, Some(format!("无法重定向 API 日志：{err}")));
+            return status(
+                endpoint,
+                false,
+                false,
+                Some(format!("无法重定向 API 日志：{err}")),
+            );
         }
     };
 
-    let mut command = hidden_command("node");
+    let mut command = hidden_command(&node.program);
     let cwd: PathBuf;
     if cfg!(debug_assertions) {
         cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../api");
@@ -327,15 +384,23 @@ async fn ensure_api_inner(app: &AppHandle, state: &ApiLauncherState) -> ApiStatu
             .map_err(|err| err.to_string())
         {
             Ok(dir) => dir,
-            Err(err) => return status(false, false, Some(err)),
+            Err(err) => return status(endpoint, false, false, Some(err)),
         };
-        let config_dir = match app.path().app_config_dir().map_err(|err| err.to_string()) {
+        let data_dir = match app.path().app_data_dir().map_err(|err| err.to_string()) {
             Ok(dir) => dir,
-            Err(err) => return status(false, false, Some(err)),
+            Err(err) => return status(endpoint, false, false, Some(err)),
         };
+        if let Err(err) = fs::create_dir_all(&data_dir) {
+            return status(
+                endpoint,
+                false,
+                false,
+                Some(format!("无法创建数据目录 {}：{err}", data_dir.display())),
+            );
+        }
         command.arg("dist/server.js");
-        command.env("ENV_FILE", config_dir.join("api.env"));
         command.env("MIGRATIONS_DIR", resource_api.join("drizzle"));
+        command.env("DATABASE_FILE", data_dir.join("wintask.db"));
         cwd = resource_api;
     }
 
@@ -350,11 +415,14 @@ async fn ensure_api_inner(app: &AppHandle, state: &ApiLauncherState) -> ApiStatu
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {
+            let mut inner = state.inner.lock().expect("api launcher lock poisoned");
+            cleanup_and_reset_endpoint(&mut inner);
             return status(
+                endpoint,
                 false,
                 false,
                 Some(format!(
-                    "无法启动任务服务（Node.js 22+ 是否已安装？请查看 {}）：{err}",
+                    "无法启动任务服务（请查看 {}）：{err}",
                     log_path.display()
                 )),
             );
@@ -366,8 +434,11 @@ async fn ensure_api_inner(app: &AppHandle, state: &ApiLauncherState) -> ApiStatu
         Err(err) => {
             let _ = child.kill();
             let _ = child.wait();
+            let mut inner = state.inner.lock().expect("api launcher lock poisoned");
+            cleanup_and_reset_endpoint(&mut inner);
             logging::error(format!("创建 API 子进程 Job Object 失败: {err}"));
             return status(
+                endpoint,
                 false,
                 false,
                 Some(format!("无法保护 API 子进程（Job Object）：{err}")),
@@ -382,8 +453,10 @@ async fn ensure_api_inner(app: &AppHandle, state: &ApiLauncherState) -> ApiStatu
         inner.owned = true;
     }
     logging::info(format!(
-        "已拉起本地 API 子进程（port={}, log={}）",
+        "已拉起本地 API 子进程（port={}, node={} {}, log={}）",
         endpoint.port,
+        if node.is_bundled { "内置" } else { "系统" },
+        node.program.display(),
         log_path.display()
     ));
 
@@ -399,8 +472,9 @@ async fn ensure_api_inner(app: &AppHandle, state: &ApiLauncherState) -> ApiStatu
         };
         if exited {
             let mut inner = state.inner.lock().expect("api launcher lock poisoned");
-            cleanup_locked(&mut inner);
+            cleanup_and_reset_endpoint(&mut inner);
             return status(
+                endpoint,
                 false,
                 false,
                 Some(format!("任务服务启动失败，请查看 {}", log_path.display())),
@@ -408,26 +482,47 @@ async fn ensure_api_inner(app: &AppHandle, state: &ApiLauncherState) -> ApiStatu
         }
 
         if probe_health(&endpoint.base_url).await {
-            return status(true, true, None);
+            return status(endpoint, true, true, None);
         }
     }
 
     {
         let mut inner = state.inner.lock().expect("api launcher lock poisoned");
-        cleanup_locked(&mut inner);
+        cleanup_and_reset_endpoint(&mut inner);
     }
     status(
+        endpoint,
         false,
         false,
         Some(format!("任务服务启动超时，请查看 {}", log_path.display())),
     )
 }
 
-/// 幂等 single-flight：探测 → 需要时拉起 → 轮询到就绪或失败（约 8s 上限）。
+/// 幂等 single-flight：解析端点 → 探测 → 需要时拉起 → 轮询到就绪或失败（约 8s 上限）。
 pub async fn ensure_api(app: AppHandle) -> ApiStatus {
     let state = app.state::<ApiLauncherState>();
     let _guard = state.gate.lock().await;
-    ensure_api_inner(&app, &state).await
+    let endpoint = match resolve_endpoint(&state).await {
+        Ok(endpoint) => endpoint,
+        Err(err) => {
+            return ApiStatus {
+                running: false,
+                owned: false,
+                message: Some(format!("无法选择本地 API 端口：{err}")),
+                base_url: String::new(),
+            };
+        }
+    };
+    ensure_api_inner(&app, &state, &endpoint).await
+}
+
+/// 返回本次运行实际使用的 API 基址；必要时触发端口解析，但不会拉起 API。
+pub async fn api_base_url(app: &AppHandle) -> Result<String, String> {
+    let state = app.state::<ApiLauncherState>();
+    let _guard = state.gate.lock().await;
+    resolve_endpoint(&state)
+        .await
+        .map(|endpoint| endpoint.base_url)
 }
 
 /// 应用退出时调用：只结束自己拉起的 API 子进程；外部 API 不处理。
@@ -445,12 +540,12 @@ pub fn shutdown(app: &AppHandle) {
     }
     inner.job = None;
     inner.owned = false;
+    inner.endpoint = None;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::parse_loopback_endpoint;
 
     #[test]
     fn validates_health_payload_strictly() {
@@ -476,32 +571,33 @@ mod tests {
     }
 
     #[test]
-    fn extracts_loopback_port_for_api_launcher() {
-        let endpoint = parse_loopback_endpoint("http://127.0.0.1:5080/").expect("valid endpoint");
-        assert_eq!(endpoint.port, 5080);
-        assert_eq!(endpoint.base_url, "http://127.0.0.1:5080");
-        let default_port = parse_loopback_endpoint("http://localhost").expect("default port");
-        assert_eq!(default_port.port, 5080);
-        let custom_port = parse_loopback_endpoint("http://localhost:6123").expect("custom port");
-        assert_eq!(custom_port.port, 6123);
-        assert!(parse_loopback_endpoint("https://localhost:5080").is_none());
+    fn prefers_bundled_node_and_falls_back_to_system_node() {
+        let bundled = PathBuf::from(r"C:\app\api\node.exe");
+        let runtime = select_node_runtime(Some(bundled.clone()), None).expect("bundled node");
+        assert!(runtime.is_bundled);
+        assert_eq!(runtime.program, bundled);
+
+        let runtime = select_node_runtime(None, Some("v24.19.0".to_string())).expect("system node");
+        assert!(!runtime.is_bundled);
+        assert_eq!(runtime.program, PathBuf::from("node"));
+
+        assert!(select_node_runtime(None, Some("v20.11.1".to_string())).is_err());
+        assert!(select_node_runtime(None, None).is_err());
     }
 
     #[test]
-    fn accepts_only_filled_database_url_in_release_env() {
-        assert!(has_usable_database_url(
-            "DATABASE_URL=postgres://postgres@localhost:5432/wintask"
-        ));
-        assert!(has_usable_database_url(
-            "DATABASE_URL=postgres://postgres@localhost:5432/wintask\nTEST_DATABASE_URL=postgres://postgres:<password>@localhost:5432/wintask_test"
-        ));
-        assert!(!has_usable_database_url(
-            "DATABASE_URL=postgres://postgres:<password>@localhost:5432/wintask\nTEST_DATABASE_URL=postgres://postgres:<password>@localhost:5432/wintask_test"
-        ));
-        assert!(!has_usable_database_url(
-            "TEST_DATABASE_URL=postgres://postgres@localhost:5432/wintask_test"
-        ));
-        assert!(!has_usable_database_url("DATABASE_URL=\n"));
-        assert!(!has_usable_database_url(""));
+    fn picks_a_free_port_when_preferred_is_busy() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind random busy port");
+        let busy_port = listener.local_addr().expect("busy addr").port();
+        let free = pick_free_port(busy_port).expect("free port");
+        assert_ne!(free, 0);
+        assert_ne!(free, busy_port);
+    }
+
+    #[test]
+    fn formats_loopback_base_url() {
+        let endpoint = Endpoint::for_port(6123);
+        assert_eq!(endpoint.port, 6123);
+        assert_eq!(endpoint.base_url, "http://127.0.0.1:6123");
     }
 }

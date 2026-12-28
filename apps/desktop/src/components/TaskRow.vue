@@ -87,15 +87,21 @@ onUnmounted(() => {
       @change="emit('toggle')"
       @click.stop
     />
-    <button
-      type="button"
-      class="task-title"
-      :title="task.title"
-      @click="emit('edit')"
-      @dblclick.stop="handleOpenManager"
-    >
-      {{ task.title }}
-    </button>
+    <div class="task-main">
+      <button
+        type="button"
+        class="task-title"
+        :title="task.title"
+        @click="emit('edit')"
+        @dblclick.stop="handleOpenManager"
+      >
+        {{ task.title }}
+      </button>
+      <div v-if="task.source === 'opencode' || task.activeDetail" class="task-sub">
+        <span v-if="task.source === 'opencode'" class="task-source">OpenCode</span>
+        <span v-if="task.activeDetail" class="task-detail">{{ task.activeDetail }}</span>
+      </div>
+    </div>
     <PriorityDot v-if="task.priority === 'High'" :priority="task.priority" class="task-priority" />
     <span v-if="task.dueDate" class="task-due" :class="dueClass">{{ dueLabel }}</span>
     <button
@@ -136,8 +142,8 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 36px;
-  padding: 0 2px;
+  min-height: 36px;
+  padding: 4px 2px;
   border-bottom: 1px solid #f1f5f9;
 }
 
@@ -159,10 +165,18 @@ onUnmounted(() => {
   margin-right: 2px;
 }
 
-.task-title {
+.task-main {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-width: 0;
-  padding: 4px 2px;
+  gap: 1px;
+}
+
+.task-title {
+  width: 100%;
+  min-width: 0;
+  padding: 2px;
   overflow: hidden;
   border: none;
   background: transparent;
@@ -177,6 +191,33 @@ onUnmounted(() => {
 
 .task-title:hover {
   color: var(--color-primary);
+}
+
+.task-sub {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 2px;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.task-source {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #eef2ff;
+  color: #4338ca;
+  font-size: 10px;
+}
+
+.task-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .task-priority {

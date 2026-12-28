@@ -1,5 +1,4 @@
 import { invoke } from '@tauri-apps/api/core';
-import type { Settings } from '../types';
 
 export type ApiErrorKind = 'aborted' | 'timeout' | 'network' | 'http';
 
@@ -18,10 +17,15 @@ export class ApiError extends Error {
 const REQUEST_TIMEOUT_MS = 10_000;
 let apiBaseUrl = 'http://127.0.0.1:5080';
 
-/** 单一来源：Rust settings.apiBaseUrl（MVP 仅允许本机回环地址），不读取 VITE_API_BASE。 */
+/** 单一来源：Rust 端解析的实际 API 基址（仅本机回环地址），不读取 VITE_API_BASE。 */
 export async function initApiBaseUrl(): Promise<void> {
-  const settings = await invoke<Settings>('get_settings');
-  apiBaseUrl = settings.apiBaseUrl.replace(/\/+$/, '');
+  const baseUrl = await invoke<string>('get_api_base_url');
+  setApiBaseUrl(baseUrl);
+}
+
+/** 更新当前 API 基址（ensure_api 返回的 baseUrl 可能在重试后变化）。 */
+export function setApiBaseUrl(baseUrl: string): void {
+  apiBaseUrl = baseUrl.replace(/\/+$/, '');
 }
 
 export function isAbortError(error: unknown): boolean {

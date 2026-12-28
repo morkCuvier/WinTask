@@ -5,7 +5,6 @@ export interface Settings {
   locked: boolean;
   topmost: boolean;
   autoStart: boolean;
-  apiBaseUrl: string;
 }
 
 /** Rust `api_launcher.rs` 返回的后端状态 */
@@ -13,6 +12,8 @@ export interface ApiStatus {
   running: boolean;
   owned: boolean;
   message: string | null;
+  /** 本次运行实际使用的 API 基址（旧测试 mock 可缺省） */
+  baseUrl?: string;
 }
 
 export type DesktopMode = 'attached' | 'floating';

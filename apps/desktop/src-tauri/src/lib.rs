@@ -45,8 +45,11 @@ fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         logging::warn(format!("保存 settings.json 失败: {err}"));
     }
 
-    app.manage(Mutex::new(settings.clone()));
-    app.manage(api_launcher::ApiLauncherState::default());
+    // 状态在 Builder 阶段已注册（早于窗口页面加载），这里只更新为磁盘上的真实设置。
+    {
+        let state = app.state::<Mutex<Settings>>();
+        *state.lock().expect("settings lock poisoned") = settings.clone();
+    }
 
     if let Err(err) = tray::setup(app) {
         logging::error(format!("系统托盘初始化失败: {err}"));
@@ -70,6 +73,9 @@ fn initialize(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 必须在窗口页面加载前注册，避免前端启动即调用 get_api_base_url/get_settings 时状态尚未就绪。
+        .manage(Mutex::new(Settings::default()))
+        .manage(api_launcher::ApiLauncherState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             logging::info("检测到第二实例，显示挂件并打开管理窗口");
             desktop_host::show_widget(app);
@@ -97,6 +103,7 @@ pub fn run() {
             commands::show_manager,
             commands::toggle_widget,
             commands::ensure_api,
+            commands::get_api_base_url,
             commands::exit_app
         ])
         .setup(|app| initialize(app))

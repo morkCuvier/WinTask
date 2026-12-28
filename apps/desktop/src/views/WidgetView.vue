@@ -19,7 +19,6 @@ const settings = ref<Settings>({
   locked: false,
   topmost: false,
   autoStart: false,
-  apiBaseUrl: 'http://127.0.0.1:5080',
 });
 const desktopState = ref<DesktopState | null>(null);
 
@@ -139,12 +138,23 @@ function confirmRemove(): void {
   }
 }
 
+// 轮询刷新：OpenCode 插件桥接写入任务时前端没有本地操作触发的跨窗口事件，定时拉取保持实时。
+let pollTimer: ReturnType<typeof setInterval> | undefined;
+
 onMounted(() => {
   void store.init();
   void loadSettings();
+  pollTimer = setInterval(() => {
+    if (store.initialized && !store.errorMessage && !store.isLoading && !store.isAdding) {
+      void store.load();
+    }
+  }, 2000);
 });
 
 onUnmounted(() => {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+  }
   store.abortPending();
 });
 </script>

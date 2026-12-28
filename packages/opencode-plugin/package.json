@@ -1,0 +1,14 @@
+{
+  "name": "@wintask/opencode-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WinTask bridge for OpenCode V2: syncs session activity and exposes wintask_* task tools",
+  "exports": {
+    ".": "./index.js"
+  },
+  "scripts": {
+    "test": "node --test",
+    "sync-plugin": "node scripts/install.mjs"
+  }
+}

@@ -8,7 +8,7 @@ import App from './App.vue';
 import { initApiBaseUrl } from './api/client';
 
 async function bootstrap(): Promise<void> {
-  // 单一来源：先向 Rust 取 settings.apiBaseUrl，再挂载视图。
+  // 单一来源：先向 Rust 取实际 API 基址（自动选端口），再挂载视图。
   try {
     await initApiBaseUrl();
   } catch (err) {

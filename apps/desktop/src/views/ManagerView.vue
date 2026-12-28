@@ -8,6 +8,7 @@ import ErrorBar from '../components/ErrorBar.vue';
 import PriorityDot from '../components/PriorityDot.vue';
 import StatusTag from '../components/StatusTag.vue';
 import TaskEditDialog from '../components/TaskEditDialog.vue';
+import TaskRunsDialog from '../components/TaskRunsDialog.vue';
 import { useTauriEvent, type TasksChangedPayload } from '../composables/useTasksChanged';
 import { useManagerStore } from '../stores/managerStore';
 import { formatDueDate, isDueSoon, isOverdue } from '../utils/date';
@@ -20,6 +21,8 @@ const dialogVisible = ref(false);
 const editingTask = ref<TaskDto | null>(null);
 const confirmVisible = ref(false);
 const deletingTask = ref<TaskDto | null>(null);
+const runsDialogVisible = ref(false);
+const runsTask = ref<TaskDto | null>(null);
 
 const selectedTask = computed(
   () => store.tasks.find((task) => task.id === selectedTaskId.value) ?? null,
@@ -81,6 +84,11 @@ function confirmRemove(): void {
 
 function onRowClick(row: unknown): void {
   selectedTaskId.value = (row as TaskDto).id;
+}
+
+function openRuns(row: unknown): void {
+  runsTask.value = row as TaskDto;
+  runsDialogVisible.value = true;
 }
 
 function onToggle(row: unknown): void {
@@ -157,11 +165,22 @@ function onKeydown(event: KeyboardEvent): void {
   }
 }
 
+// 轮询刷新：OpenCode 桥接写入不会触发前端本地跨窗口事件，按固定间隔同步（仅窗口可见时）。
+let pollTimer: ReturnType<typeof setInterval> | undefined;
+
 onMounted(() => {
   window.addEventListener('keydown', onKeydown);
+  pollTimer = setInterval(() => {
+    if (store.isShown && !store.isLoading && !store.errorMessage) {
+      void store.refresh();
+    }
+  }, 3000);
 });
 
 onUnmounted(() => {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+  }
   window.removeEventListener('keydown', onKeydown);
   store.abortPending();
 });
@@ -248,6 +267,10 @@ onUnmounted(() => {
                 >
                   {{ row.title }}
                 </span>
+                <div v-if="row.source === 'opencode' || row.activeDetail" class="task-sub-line">
+                  <span v-if="row.source === 'opencode'" class="source-badge">OpenCode</span>
+                  <span v-if="row.activeDetail" class="active-detail">{{ row.activeDetail }}</span>
+                </div>
               </template>
             </el-table-column>
 
@@ -272,8 +295,11 @@ onUnmounted(() => {
               </template>
             </el-table-column>
 
-            <el-table-column label="操作" width="140" align="right">
+            <el-table-column label="操作" width="190" align="right">
               <template #default="{ row }">
+                <el-button link type="primary" class="row-action" @click.stop="openRuns(row)">
+                  记录
+                </el-button>
                 <el-button link type="primary" class="row-action" @click.stop="openEdit(row)">
                   编辑
                 </el-button>
@@ -319,6 +345,7 @@ onUnmounted(() => {
       :task-title="deletingTask?.title ?? ''"
       @confirm="confirmRemove"
     />
+    <TaskRunsDialog v-model="runsDialogVisible" :task="runsTask" />
   </main>
 </template>
 
@@ -433,6 +460,32 @@ onUnmounted(() => {
 .task-title--done {
   color: #94a3b8;
   text-decoration: line-through;
+}
+
+.task-sub-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-top: 2px;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.source-badge {
+  flex-shrink: 0;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #eef2ff;
+  color: #4338ca;
+  font-size: 10px;
+}
+
+.active-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .check-cell {

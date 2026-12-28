@@ -1,7 +1,8 @@
 // 为 Tauri 发布包准备自包含的 API 运行目录（src-tauri/resources/api）。
 // 关键点：
 // - 使用 pnpm deploy --prod 生成独立 node_modules（含 @wintask/shared 与全部生产依赖）
-// - 明确删除 .env 等本地配置，只保留 api.env.example 模板（真实配置由首次启动复制到 app_config_dir）
+// - 复制构建机 node.exe 作为内置运行时，目标机无需安装 Node.js
+// - 明确删除 .env 等本地配置；SQLite 数据库与备份在运行时写入用户数据目录，不再需要 api.env 模板
 // - 将 @wintask/shared 编译为 JS：Node 不支持对 node_modules 下的 TypeScript 源码做类型剥离
 
 import { spawnSync } from 'node:child_process';
@@ -91,7 +92,14 @@ try {
     process.exit(1);
   }
 
-  cpSync(path.join(apiDir, '.env.example'), path.join(targetApi, 'api.env.example'));
+  const nodeMajor = Number(process.versions.node.split('.')[0]);
+  if (!Number.isInteger(nodeMajor) || nodeMajor < 22) {
+    console.error(`[prepare-api] 构建所需 Node.js 必须 ≥ 22，当前为 ${process.versions.node}`);
+    process.exit(1);
+  }
+  const bundledNode = path.join(targetApi, 'node.exe');
+  console.log(`[prepare-api] 复制内置 node.exe（${process.version}）`);
+  cpSync(process.execPath, bundledNode);
 
   console.log('[prepare-api] 编译 @wintask/shared 为 JS');
   run('pnpm', [
@@ -137,11 +145,12 @@ try {
   const required = [
     'dist/server.js',
     'drizzle',
+    'node.exe',
     'node_modules',
     'node_modules/@wintask/shared/dist/index.js',
     'node_modules/@wintask/shared/dist/task.js',
     'node_modules/fastify/package.json',
-    'api.env.example',
+    'node_modules/better-sqlite3/package.json',
   ];
   for (const rel of required) {
     if (!existsSync(path.join(targetApi, rel))) {
@@ -169,8 +178,24 @@ try {
     throw new Error('resources/api/drizzle 中没有迁移 SQL');
   }
 
+  // 用随包内置的 node.exe 实际加载 better-sqlite3，确认原生二进制与运行时匹配。
+  console.log('[prepare-api] 用内置 node.exe 冒烟校验 better-sqlite3');
+  const smoke = spawnSync(
+    bundledNode,
+    [
+      '-e',
+      "const Database = require('better-sqlite3'); const db = new Database(':memory:'); db.prepare('select 1').get(); db.close();",
+    ],
+    { cwd: targetApi, encoding: 'utf8' },
+  );
+  if (smoke.status !== 0) {
+    throw new Error(
+      `内置 node.exe 无法加载 better-sqlite3：${smoke.stderr || smoke.stdout || '未知错误'}`,
+    );
+  }
+
   console.log(
-    `[prepare-api] 完成：resources/api（迁移 ${drizzleFiles.length} 个，无 .env，模板 api.env.example 已就绪）`,
+    `[prepare-api] 完成：resources/api（迁移 ${drizzleFiles.length} 个，无 .env，内置 node.exe 与 better-sqlite3 冒烟通过）`,
   );
 } catch (error) {
   console.error(`[prepare-api] 失败：${error instanceof Error ? error.message : String(error)}`);

@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -7,37 +7,19 @@ import {
   taskDtoSchema,
   taskListQuerySchema,
   taskListResponseSchema,
+  taskRunListResponseSchema,
   updateTaskRequestSchema,
   updateTaskStatusRequestSchema,
-  type TaskStatus,
 } from '@wintask/shared';
 import { db } from '../db/client.js';
-import { tasks } from '../db/schema.js';
+import { nowMs, taskRuns, tasks } from '../db/schema.js';
 import { HttpError } from '../errors.js';
-import { toTaskDto } from '../mappers.js';
+import { toTaskDto, toTaskRunDto } from '../mappers.js';
+import { nextPreviousStatus } from '../taskStatus.js';
 
 const idParamsSchema = z.object({
   id: z.coerce.number().int().positive(),
 });
-
-type PreviousStatus = 'Todo' | 'InProgress' | null;
-
-/** PUT 全量更新用：与 PATCH 的 SQL CASE 保持同一状态流转规则（详细设计 4.5）。 */
-function nextPreviousStatus(
-  oldStatus: string,
-  oldPreviousStatus: string | null,
-  newStatus: TaskStatus,
-): PreviousStatus {
-  if (oldStatus !== 'Done' && newStatus === 'Done') {
-    return oldStatus === 'InProgress' ? 'InProgress' : 'Todo';
-  }
-  if (oldStatus === 'Done' && newStatus !== 'Done') {
-    return null;
-  }
-  return oldPreviousStatus === 'Todo' || oldPreviousStatus === 'InProgress'
-    ? oldPreviousStatus
-    : null;
-}
 
 export async function taskRoutes(app: FastifyInstance) {
   const server = app.withTypeProvider<ZodTypeProvider>();
@@ -61,31 +43,34 @@ export async function taskRoutes(app: FastifyInstance) {
       if (q) {
         const escaped = q.replace(/[\\%_]/g, '\\$&');
         const pattern = `%${escaped}%`;
-        const keywordCondition = or(ilike(tasks.title, pattern), ilike(tasks.description, pattern));
-        if (keywordCondition) {
-          conditions.push(keywordCondition);
-        }
+        // SQLite 的 LIKE 默认对 ASCII 大小写不敏感；显式 ESCAPE 保证 %、_、\ 按字面量匹配。
+        conditions.push(
+          sql`(${tasks.title} like ${pattern} escape '\\' or ${tasks.description} like ${pattern} escape '\\')`,
+        );
       }
 
       const where = conditions.length > 0 ? and(...conditions) : undefined;
 
-      const [countRow] = await db
-        .select({ total: sql<number>`count(*)::int` })
+      const countRow = db
+        .select({ total: sql<number>`count(*)` })
         .from(tasks)
-        .where(where);
+        .where(where)
+        .get();
 
-      const rows = await db
+      const rows = db
         .select()
         .from(tasks)
         .where(where)
         .orderBy(
-          sql`(${tasks.status} = 'Done')`,
-          sql`${tasks.dueDate} asc nulls last`,
+          sql`${tasks.status} = 'Done'`,
+          sql`${tasks.dueDate} is null`,
+          asc(tasks.dueDate),
           desc(tasks.createdAt),
           desc(tasks.id),
         )
         .limit(pageSize)
-        .offset((page - 1) * pageSize);
+        .offset((page - 1) * pageSize)
+        .all();
 
       return {
         items: rows.map(toTaskDto),
@@ -105,11 +90,7 @@ export async function taskRoutes(app: FastifyInstance) {
       },
     },
     async (request) => {
-      const [row] = await db
-        .select()
-        .from(tasks)
-        .where(eq(tasks.id, request.params.id))
-        .limit(1);
+      const row = db.select().from(tasks).where(eq(tasks.id, request.params.id)).limit(1).get();
 
       if (!row) {
         throw new HttpError(404, '任务不存在');
@@ -130,7 +111,7 @@ export async function taskRoutes(app: FastifyInstance) {
       const body = request.body;
       const description = body.description?.trim() || null;
 
-      const [row] = await db
+      const row = db
         .insert(tasks)
         .values({
           title: body.title,
@@ -140,7 +121,8 @@ export async function taskRoutes(app: FastifyInstance) {
           dueDate: body.dueDate ?? null,
           previousStatus: null,
         })
-        .returning();
+        .returning()
+        .get();
 
       if (!row) {
         throw new HttpError(500, '服务器内部错误');
@@ -164,41 +146,41 @@ export async function taskRoutes(app: FastifyInstance) {
       const { id } = request.params;
       const body = request.body;
 
-      const row = await db.transaction(async (tx) => {
-        const [existing] = await tx
-          .select()
-          .from(tasks)
-          .where(eq(tasks.id, id))
-          .limit(1)
-          .for('update');
+      // SQLite 不支持 SELECT ... FOR UPDATE；用 IMMEDIATE 写事务保证读旧值到更新之间不被其他写事务插入。
+      const row = db.transaction(
+        (tx) => {
+          const existing = tx.select().from(tasks).where(eq(tasks.id, id)).limit(1).get();
 
-        if (!existing) {
-          throw new HttpError(404, '任务不存在');
-        }
+          if (!existing) {
+            throw new HttpError(404, '任务不存在');
+          }
 
-        const [updated] = await tx
-          .update(tasks)
-          .set({
-            title: body.title,
-            description: body.description?.trim() || null,
-            priority: body.priority,
-            dueDate: body.dueDate ?? null,
-            status: body.status,
-            previousStatus: nextPreviousStatus(
-              existing.status,
-              existing.previousStatus,
-              body.status,
-            ),
-            updatedAt: sql`now()`,
-          })
-          .where(eq(tasks.id, id))
-          .returning();
+          const updated = tx
+            .update(tasks)
+            .set({
+              title: body.title,
+              description: body.description?.trim() || null,
+              priority: body.priority,
+              dueDate: body.dueDate ?? null,
+              status: body.status,
+              previousStatus: nextPreviousStatus(
+                existing.status,
+                existing.previousStatus,
+                body.status,
+              ),
+              updatedAt: nowMs,
+            })
+            .where(eq(tasks.id, id))
+            .returning()
+            .get();
 
-        if (!updated) {
-          throw new HttpError(404, '任务不存在');
-        }
-        return updated;
-      });
+          if (!updated) {
+            throw new HttpError(404, '任务不存在');
+          }
+          return updated;
+        },
+        { behavior: 'immediate' },
+      );
 
       return toTaskDto(row);
     },
@@ -217,7 +199,7 @@ export async function taskRoutes(app: FastifyInstance) {
       const { id } = request.params;
       const { status } = request.body;
 
-      const [row] = await db
+      const row = db
         .update(tasks)
         .set({
           status,
@@ -227,10 +209,11 @@ export async function taskRoutes(app: FastifyInstance) {
             WHEN ${tasks.status} = 'Done' AND ${status} <> 'Done' THEN NULL
             ELSE ${tasks.previousStatus}
           END`,
-          updatedAt: sql`now()`,
+          updatedAt: nowMs,
         })
         .where(eq(tasks.id, id))
-        .returning();
+        .returning()
+        .get();
 
       if (!row) {
         throw new HttpError(404, '任务不存在');
@@ -247,15 +230,44 @@ export async function taskRoutes(app: FastifyInstance) {
       },
     },
     async (request, reply) => {
-      const [row] = await db
+      const row = db
         .delete(tasks)
         .where(eq(tasks.id, request.params.id))
-        .returning({ id: tasks.id });
+        .returning({ id: tasks.id })
+        .get();
 
       if (!row) {
         throw new HttpError(404, '任务不存在');
       }
       return reply.code(204).send();
+    },
+  );
+
+  server.get(
+    '/tasks/:id/runs',
+    {
+      schema: {
+        params: idParamsSchema,
+        response: { 200: taskRunListResponseSchema },
+      },
+    },
+    async (request) => {
+      const existing = db
+        .select({ id: tasks.id })
+        .from(tasks)
+        .where(eq(tasks.id, request.params.id))
+        .limit(1)
+        .get();
+      if (!existing) {
+        throw new HttpError(404, '任务不存在');
+      }
+      const rows = db
+        .select()
+        .from(taskRuns)
+        .where(eq(taskRuns.taskId, request.params.id))
+        .orderBy(desc(taskRuns.startedAt), desc(taskRuns.id))
+        .all();
+      return { items: rows.map(toTaskRunDto) };
     },
   );
 }

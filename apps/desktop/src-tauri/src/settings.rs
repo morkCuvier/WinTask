@@ -1,4 +1,4 @@
-//! 设置持久化（`settings.json`，camelCase）与 API 回环地址校验。
+//! 设置持久化（`settings.json`，camelCase）。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,80 +7,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::logging;
 
-pub const DEFAULT_API_BASE_URL: &str = "http://127.0.0.1:5080";
+/// 首选回环端口：开发时外部 API 与桌面端复用的约定端口；被占用时启动器自动改用空闲端口。
 pub const DEFAULT_API_PORT: u16 = 5080;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub locked: bool,
     pub topmost: bool,
     pub auto_start: bool,
-    pub api_base_url: String,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            locked: false,
-            topmost: false,
-            auto_start: false,
-            api_base_url: DEFAULT_API_BASE_URL.to_string(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApiEndpoint {
-    pub base_url: String,
-    pub port: u16,
-}
-
-/// 仅接受 `http://127.0.0.1[:port]` 或 `http://localhost[:port]`（允许末尾 `/`，规范化去掉）。
-/// 拒绝 https、非回环主机、路径/查询串/片段、非法端口与凭据。
-pub fn parse_loopback_endpoint(input: &str) -> Option<ApiEndpoint> {
-    let trimmed = input.trim();
-    let rest = trimmed.strip_prefix("http://")?;
-    let rest = rest.trim_end_matches('/');
-    if rest.is_empty()
-        || rest.contains('/')
-        || rest.contains('?')
-        || rest.contains('#')
-        || rest.contains('@')
-    {
-        return None;
-    }
-
-    let (host_part, port) = match rest.split_once(':') {
-        Some((host, port_text)) => {
-            if port_text.is_empty() || !port_text.chars().all(|ch| ch.is_ascii_digit()) {
-                return None;
-            }
-            let port: u16 = port_text.parse().ok()?;
-            if port == 0 {
-                return None;
-            }
-            (host, port)
-        }
-        None => (rest, DEFAULT_API_PORT),
-    };
-
-    let host = host_part.to_ascii_lowercase();
-    if host != "127.0.0.1" && host != "localhost" {
-        return None;
-    }
-
-    let base_url = if rest.contains(':') {
-        format!("http://{host}:{port}")
-    } else {
-        format!("http://{host}")
-    };
-
-    Some(ApiEndpoint { base_url, port })
-}
-
-pub fn normalize_api_base_url(input: &str) -> Option<String> {
-    parse_loopback_endpoint(input).map(|endpoint| endpoint.base_url)
 }
 
 pub fn settings_file_path(config_dir: &Path) -> PathBuf {
@@ -89,7 +24,7 @@ pub fn settings_file_path(config_dir: &Path) -> PathBuf {
 
 impl Settings {
     /// 读取设置：不存在用默认值；JSON 损坏时备份为 `settings.json.bak` 并回默认值；
-    /// `apiBaseUrl` 非法时回落默认值。
+    /// 旧版本遗留的 `apiBaseUrl` 字段会被 serde 忽略。
     pub fn load(path: &Path) -> Self {
         let raw = match fs::read_to_string(path) {
             Ok(raw) => raw,
@@ -101,15 +36,7 @@ impl Settings {
         };
 
         match serde_json::from_str::<Settings>(&raw) {
-            Ok(mut settings) => {
-                if let Some(normalized) = normalize_api_base_url(&settings.api_base_url) {
-                    settings.api_base_url = normalized;
-                } else {
-                    logging::warn("settings.json 中 apiBaseUrl 不合法，已回落默认值");
-                    settings.api_base_url = DEFAULT_API_BASE_URL.to_string();
-                }
-                settings
-            }
+            Ok(settings) => settings,
             Err(err) => {
                 let backup = PathBuf::from(format!("{}.bak", path.display()));
                 if backup.exists() {
@@ -157,60 +84,17 @@ mod tests {
         assert!(!settings.locked);
         assert!(!settings.topmost);
         assert!(!settings.auto_start);
-        assert_eq!(settings.api_base_url, "http://127.0.0.1:5080");
 
         let json = serde_json::to_string(&settings).expect("serialize settings");
         assert!(json.contains("\"autoStart\":false"));
-        assert!(json.contains("\"apiBaseUrl\":\"http://127.0.0.1:5080\""));
+        assert!(!json.contains("apiBaseUrl"));
         assert!(!json.contains("auto_start"));
-        assert!(!json.contains("api_base_url"));
 
         let parsed: Settings = serde_json::from_str(r#"{"locked":true,"topmost":true}"#)
             .expect("deserialize defaults");
         assert!(parsed.locked);
         assert!(parsed.topmost);
         assert!(!parsed.auto_start);
-        assert_eq!(parsed.api_base_url, DEFAULT_API_BASE_URL);
-    }
-
-    #[test]
-    fn validates_and_normalizes_loopback_api_base_url() {
-        let endpoint = parse_loopback_endpoint("http://127.0.0.1:5080/").expect("valid loopback");
-        assert_eq!(endpoint.base_url, "http://127.0.0.1:5080");
-        assert_eq!(endpoint.port, 5080);
-        assert_eq!(
-            parse_loopback_endpoint("http://localhost").map(|e| (e.base_url, e.port)),
-            Some(("http://localhost".to_string(), 5080))
-        );
-        assert_eq!(
-            parse_loopback_endpoint("HTTP://localhost:6000").map(|e| (e.base_url, e.port)),
-            None
-        );
-        assert_eq!(
-            parse_loopback_endpoint("http://LOCALHOST:8080/").map(|e| (e.base_url, e.port)),
-            Some(("http://localhost:8080".to_string(), 8080))
-        );
-
-        for invalid in [
-            "https://127.0.0.1:5080",
-            "http://0.0.0.0:5080",
-            "http://192.168.1.10:5080",
-            "http://127.0.0.1:5080/api",
-            "http://127.0.0.1:5080?x=1",
-            "http://127.0.0.1:5080#frag",
-            "http://user:pass@127.0.0.1:5080",
-            "http://127.0.0.1:0",
-            "http://127.0.0.1:70000",
-            "http://127.0.0.1:abc",
-            "http://localhost:",
-            "",
-            "127.0.0.1:5080",
-        ] {
-            assert!(
-                parse_loopback_endpoint(invalid).is_none(),
-                "should reject {invalid}"
-            );
-        }
     }
 
     #[test]
@@ -232,28 +116,27 @@ mod tests {
     }
 
     #[test]
-    fn invalid_api_url_falls_back_on_load_and_save_roundtrips() {
+    fn ignores_legacy_api_base_url_and_roundtrips() {
         let path = temp_settings_path("roundtrip");
         fs::write(
             &path,
-            r#"{"locked":true,"topmost":false,"autoStart":true,"apiBaseUrl":"http://evil.example:5080"}"#,
+            r#"{"locked":true,"topmost":false,"autoStart":true,"apiBaseUrl":"http://127.0.0.1:5080"}"#,
         )
         .expect("write settings");
 
         let loaded = Settings::load(&path);
-        assert_eq!(loaded.api_base_url, DEFAULT_API_BASE_URL);
         assert!(loaded.locked);
         assert!(loaded.auto_start);
 
         let mut saved = loaded.clone();
         saved.locked = false;
         saved.topmost = true;
-        saved.api_base_url = "http://localhost:6000/".to_string();
         saved.save(&path).expect("save settings");
+        let saved_text = fs::read_to_string(&path).expect("read saved settings");
+        assert!(!saved_text.contains("apiBaseUrl"));
         let loaded_again = Settings::load(&path);
         assert!(loaded_again.topmost);
         assert!(!loaded_again.locked);
-        assert_eq!(loaded_again.api_base_url, "http://localhost:6000");
         assert_eq!(
             settings_file_path(path.parent().expect("parent")),
             path,

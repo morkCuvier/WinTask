@@ -1,0 +1,316 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { FastifyInstance } from 'fastify';
+import { sql } from 'drizzle-orm';
+import { buildApp } from '../src/server.js';
+import { closeDb, db } from '../src/db/client.js';
+import { runMigrations } from '../src/db/migrate.js';
+
+const AUTH = { authorization: 'Bearer test-bridge-token' };
+
+describe('opencode bridge API', () => {
+  let app: FastifyInstance;
+
+  beforeAll(async () => {
+    await runMigrations();
+    app = await buildApp();
+  });
+
+  beforeEach(() => {
+    db.run(sql`DELETE FROM task_runs`);
+    db.run(sql`DELETE FROM tasks`);
+    db.run(sql`DELETE FROM sqlite_sequence WHERE name IN ('tasks', 'task_runs')`);
+  });
+
+  afterAll(async () => {
+    await app.close();
+    await closeDb();
+  });
+
+  function putSession(sessionId: string, payload: Record<string, unknown>) {
+    return app.inject({
+      method: 'PUT',
+      url: `/api/bridge/opencode/sessions/${sessionId}`,
+      headers: AUTH,
+      payload,
+    });
+  }
+
+  function startRun(sessionId: string, payload: Record<string, unknown>) {
+    return app.inject({
+      method: 'POST',
+      url: `/api/bridge/opencode/sessions/${sessionId}/runs/start`,
+      headers: AUTH,
+      payload,
+    });
+  }
+
+  function endRun(sessionId: string, payload: Record<string, unknown>) {
+    return app.inject({
+      method: 'POST',
+      url: `/api/bridge/opencode/sessions/${sessionId}/runs/end`,
+      headers: AUTH,
+      payload,
+    });
+  }
+
+  function getRuns(taskId: number) {
+    return app.inject({ method: 'GET', url: `/api/tasks/${taskId}/runs` });
+  }
+
+  it('rejects missing or wrong bridge token with ProblemDetails 401', async () => {
+    const missing = await app.inject({
+      method: 'PUT',
+      url: '/api/bridge/opencode/sessions/s1',
+      payload: { title: 'x' },
+    });
+    expect(missing.statusCode).toBe(401);
+    expect(missing.headers['content-type']).toContain('application/problem+json');
+    expect(missing.json()).toEqual({ title: '未授权', status: 401 });
+
+    const wrong = await app.inject({
+      method: 'GET',
+      url: '/api/bridge/tasks',
+      headers: { authorization: 'Bearer wrong-token' },
+    });
+    expect(wrong.statusCode).toBe(401);
+  });
+
+  it('upserts a session task idempotently and keeps status transitions', async () => {
+    const first = await putSession('ses_1', {
+      title: '修复登录 bug',
+      description: '来自 OpenCode',
+      status: 'Todo',
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toMatchObject({
+      id: 1,
+      title: '修复登录 bug',
+      description: '来自 OpenCode',
+      status: 'Todo',
+      previousStatus: null,
+      source: 'opencode',
+      activeDetail: null,
+    });
+
+    const renamed = await putSession('ses_1', { title: '修复登录问题' });
+    expect(renamed.json()).toMatchObject({ id: 1, title: '修复登录问题', status: 'Todo' });
+
+    const running = await putSession('ses_1', {
+      status: 'InProgress',
+      activeDetail: '正在读取文件',
+    });
+    expect(running.json()).toMatchObject({
+      status: 'InProgress',
+      previousStatus: null,
+      activeDetail: '正在读取文件',
+    });
+
+    const done = await putSession('ses_1', { status: 'Done' });
+    expect(done.json()).toMatchObject({
+      status: 'Done',
+      previousStatus: 'InProgress',
+      activeDetail: null,
+    });
+
+    const reopened = await putSession('ses_1', { status: 'Todo' });
+    expect(reopened.json()).toMatchObject({ status: 'Todo', previousStatus: null });
+
+    const list = await app.inject({ method: 'GET', url: '/api/tasks' });
+    expect(list.json().total).toBe(1);
+    expect(list.json().items[0]).toMatchObject({ source: 'opencode' });
+  });
+
+  it('starts and ends runs, records history and stays idempotent', async () => {
+    const start = await startRun('ses_run', { runId: 'run-1', title: '实现任务面板' });
+    expect(start.statusCode).toBe(200);
+    const { taskId, runId } = start.json() as { taskId: number; runId: number };
+    expect(taskId).toBe(1);
+    expect(runId).toBe(1);
+
+    const repeatStart = await startRun('ses_run', { runId: 'run-1' });
+    expect(repeatStart.json()).toEqual({ taskId: 1, runId: 1 });
+
+    const detail = await putSession('ses_run', { activeDetail: '正在调用工具 read' });
+    expect(detail.json()).toMatchObject({
+      status: 'InProgress',
+      activeDetail: '正在调用工具 read',
+      source: 'opencode',
+      title: '实现任务面板',
+    });
+
+    const end = await endRun('ses_run', {
+      runId: 'run-1',
+      status: 'succeeded',
+      summary: '已完成并通过测试',
+    });
+    expect(end.json()).toEqual({ taskId: 1, runId: 1 });
+
+    const task = await app.inject({ method: 'GET', url: '/api/tasks/1' });
+    expect(task.json()).toMatchObject({
+      status: 'Done',
+      previousStatus: 'InProgress',
+      activeDetail: null,
+    });
+
+    const repeatEnd = await endRun('ses_run', {
+      runId: 'run-1',
+      status: 'succeeded',
+      summary: '已完成并通过测试',
+    });
+    expect(repeatEnd.json()).toEqual({ taskId: 1, runId: 1 });
+
+    let runs = await getRuns(1);
+    expect(runs.statusCode).toBe(200);
+    expect(runs.json().items).toHaveLength(1);
+    expect(runs.json().items[0]).toMatchObject({
+      taskId: 1,
+      status: 'succeeded',
+      sessionId: 'ses_run',
+      summary: '已完成并通过测试',
+    });
+    expect(runs.json().items[0].endedAt).toBeTruthy();
+
+    // 第二次执行失败：任务回到 Todo，历史保留两条。
+    const start2 = await startRun('ses_run', { runId: 'run-2' });
+    expect(start2.statusCode).toBe(200);
+    const end2 = await endRun('ses_run', {
+      runId: 'run-2',
+      status: 'failed',
+      summary: '命令执行失败',
+    });
+    expect(end2.statusCode).toBe(200);
+    const afterFail = await app.inject({ method: 'GET', url: '/api/tasks/1' });
+    expect(afterFail.json()).toMatchObject({
+      status: 'Todo',
+      activeDetail: null,
+    });
+    runs = await getRuns(1);
+    expect(runs.json().items.map((run: { status: string }) => run.status)).toEqual([
+      'failed',
+      'succeeded',
+    ]);
+    expect(runs.json().items[0].summary).toBe('命令执行失败');
+  });
+
+  it('deduplicates concurrent duplicate runs from multiple plugin instances', async () => {
+    const firstStart = await startRun('ses_dup', { runId: 'evt-a', title: '重复执行' });
+    const secondStart = await startRun('ses_dup', { runId: 'evt-b', title: '重复执行' });
+    expect(secondStart.json()).toEqual(firstStart.json());
+
+    const firstEnd = await endRun('ses_dup', { runId: 'evt-a', status: 'succeeded' });
+    const secondEnd = await endRun('ses_dup', { runId: 'evt-b', status: 'succeeded' });
+    expect(secondEnd.json()).toEqual(firstEnd.json());
+
+    const runs = await getRuns(firstEnd.json().taskId);
+    expect(runs.json().items).toHaveLength(1);
+    expect(runs.json().items[0]).toMatchObject({ status: 'succeeded', sessionId: 'ses_dup' });
+  });
+
+  it('tolerates an end event without a prior start (plugin reload / missed event)', async () => {
+    const end = await endRun('ses_lost', {
+      runId: 'run-lost',
+      status: 'interrupted',
+      summary: 'user',
+    });
+    expect(end.statusCode).toBe(200);
+    const { taskId } = end.json() as { taskId: number };
+
+    const task = await app.inject({ method: 'GET', url: `/api/tasks/${taskId}` });
+    expect(task.json()).toMatchObject({
+      status: 'Todo',
+      source: 'opencode',
+      activeDetail: null,
+    });
+    const runs = await getRuns(taskId);
+    expect(runs.json().items).toHaveLength(1);
+    expect(runs.json().items[0]).toMatchObject({
+      status: 'interrupted',
+      sessionId: 'ses_lost',
+      summary: 'user',
+    });
+  });
+
+  it('lets OpenCode tools list, start and complete WinTask tasks', async () => {
+    const manual = await app.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      payload: { title: '手动待办', priority: 'High' },
+    });
+    expect(manual.statusCode).toBe(201);
+    const manualId = manual.json().id as number;
+    expect(manual.json()).toMatchObject({ source: 'manual', activeDetail: null });
+
+    const opencode = await startRun('ses_tool', { runId: 'run-tool', title: 'OpenCode 自己的任务' });
+    expect(opencode.statusCode).toBe(200);
+
+    const list = await app.inject({
+      method: 'GET',
+      url: '/api/bridge/tasks?status=Todo&source=manual&limit=10',
+      headers: AUTH,
+    });
+    expect(list.statusCode).toBe(200);
+    expect(list.json().items.map((task: { id: number }) => task.id)).toEqual([manualId]);
+
+    const started = await app.inject({
+      method: 'POST',
+      url: `/api/bridge/tasks/${manualId}/start`,
+      headers: AUTH,
+      payload: { detail: 'OpenCode 处理中' },
+    });
+    expect(started.statusCode).toBe(200);
+    expect(started.json()).toMatchObject({
+      id: manualId,
+      status: 'InProgress',
+      activeDetail: 'OpenCode 处理中',
+      source: 'manual',
+    });
+
+    const completed = await app.inject({
+      method: 'POST',
+      url: `/api/bridge/tasks/${manualId}/complete`,
+      headers: AUTH,
+      payload: { summary: '已修复', sessionId: 'ses_tool' },
+    });
+    expect(completed.statusCode).toBe(200);
+    expect(completed.json()).toMatchObject({
+      id: manualId,
+      status: 'Done',
+      previousStatus: 'InProgress',
+      activeDetail: null,
+    });
+
+    const completedAgain = await app.inject({
+      method: 'POST',
+      url: `/api/bridge/tasks/${manualId}/complete`,
+      headers: AUTH,
+      payload: { summary: '重复调用' },
+    });
+    expect(completedAgain.statusCode).toBe(200);
+
+    const runs = await getRuns(manualId);
+    expect(runs.json().items).toHaveLength(1);
+    expect(runs.json().items[0]).toMatchObject({
+      status: 'succeeded',
+      sessionId: 'ses_tool',
+      summary: '已修复',
+    });
+
+    const missing = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/tasks/99999/start',
+      headers: AUTH,
+      payload: {},
+    });
+    expect(missing.statusCode).toBe(404);
+    const missingComplete = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/tasks/99999/complete',
+      headers: AUTH,
+      payload: {},
+    });
+    expect(missingComplete.statusCode).toBe(404);
+    const missingRuns = await getRuns(99999);
+    expect(missingRuns.statusCode).toBe(404);
+    expect(missingRuns.headers['content-type']).toContain('application/problem+json');
+  });
+});

@@ -1,10 +1,4 @@
-import dotenv from 'dotenv';
-
-dotenv.config({ path: process.env.ENV_FILE ?? '.env', quiet: true });
-
-if (!process.env.TEST_DATABASE_URL) {
-  throw new Error('缺少 TEST_DATABASE_URL，请在 apps/api/.env 中配置测试库连接串');
-}
-
-process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+// 测试使用内存 SQLite，不依赖任何外部数据库服务；必须在导入 src/env.ts 之前设置。
 process.env.NODE_ENV = 'test';
+process.env.DATABASE_FILE = ':memory:';
+process.env.BRIDGE_TOKEN = 'test-bridge-token';
