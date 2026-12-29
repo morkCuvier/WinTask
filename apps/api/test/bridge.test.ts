@@ -313,4 +313,102 @@ describe('opencode bridge API', () => {
     expect(missingRuns.statusCode).toBe(404);
     expect(missingRuns.headers['content-type']).toContain('application/problem+json');
   });
+
+  it('supports creating, partially updating and listing runs through bridge endpoints', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/tasks',
+      headers: AUTH,
+      payload: {
+        title: '  MCP 创建的任务  ',
+        description: '  来自 MCP  ',
+        priority: 'High',
+        dueDate: '2026-12-31',
+      },
+    });
+    expect(created.statusCode).toBe(200);
+    expect(created.json()).toMatchObject({
+      id: 1,
+      title: 'MCP 创建的任务',
+      description: '来自 MCP',
+      status: 'Todo',
+      previousStatus: null,
+      priority: 'High',
+      dueDate: '2026-12-31',
+      source: 'manual',
+      activeDetail: null,
+    });
+
+    const started = await app.inject({
+      method: 'PATCH',
+      url: '/api/bridge/tasks/1',
+      headers: AUTH,
+      payload: { status: 'InProgress' },
+    });
+    expect(started.statusCode).toBe(200);
+    expect(started.json()).toMatchObject({ status: 'InProgress', previousStatus: null });
+
+    const edited = await app.inject({
+      method: 'PATCH',
+      url: '/api/bridge/tasks/1',
+      headers: AUTH,
+      payload: {
+        title: '改名后的任务',
+        description: '   ',
+        status: 'Todo',
+        priority: 'Low',
+        dueDate: null,
+      },
+    });
+    expect(edited.statusCode).toBe(200);
+    expect(edited.json()).toMatchObject({
+      title: '改名后的任务',
+      description: null,
+      status: 'Todo',
+      previousStatus: null,
+      priority: 'Low',
+      dueDate: null,
+    });
+
+    const completed = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/tasks/1/complete',
+      headers: AUTH,
+      payload: { summary: '已完成' },
+    });
+    expect(completed.json()).toMatchObject({
+      status: 'Done',
+      previousStatus: 'Todo',
+      activeDetail: null,
+    });
+    const runs = await app.inject({
+      method: 'GET',
+      url: '/api/bridge/tasks/1/runs',
+      headers: AUTH,
+    });
+    expect(runs.statusCode).toBe(200);
+    expect(runs.json().items).toHaveLength(1);
+    expect(runs.json().items[0]).toMatchObject({ status: 'succeeded', summary: '已完成' });
+
+    const invalid = await app.inject({
+      method: 'PATCH',
+      url: '/api/bridge/tasks/1',
+      headers: AUTH,
+      payload: { status: 'Unknown' },
+    });
+    expect(invalid.statusCode).toBe(400);
+    const missingUpdate = await app.inject({
+      method: 'PATCH',
+      url: '/api/bridge/tasks/99999',
+      headers: AUTH,
+      payload: { status: 'Done' },
+    });
+    expect(missingUpdate.statusCode).toBe(404);
+    const missingRuns = await app.inject({
+      method: 'GET',
+      url: '/api/bridge/tasks/99999/runs',
+      headers: AUTH,
+    });
+    expect(missingRuns.statusCode).toBe(404);
+  });
 });

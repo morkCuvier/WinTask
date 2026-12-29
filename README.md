@@ -1,7 +1,7 @@
 ﻿# WinTask
 Windows 桌面任务挂件 + 完整管理窗口（Tauri 2 + Vue 3 + TypeScript + Fastify 5 + Drizzle ORM + SQLite），并可通过 OpenCode 插件展示/管理 OpenCode 执行中的任务。
 
-- 当前进度：**M0~M5 已完成**——后端 7 个公共接口（28 个测试）、桌面端 Vue 3 双窗口界面（29 个前端单测）、OpenCode V2 桥接插件（10 个单测，自动同步会话执行 + `wintask_*` 任务工具）、Rust/Tauri 完整壳层（11 个 Rust 单测，设置持久化、内置 Node 运行时与 API 自动拉起及 Job Object 回收、自动端口选择、托盘、WorkerW/Progman/SHELLDLL_DefView 挂靠、默认定位与发布配置校验、日志）、NSIS 安装包构建与安装/卸载/发布运行验证均已通过（已在 Windows 11 26H2 完成核心功能与桌面挂靠回归；Explorer 重启、托盘真实点击、多屏/混合 DPI 切换等人工项待现场复核）
+- 当前进度：**M0~M5 已完成**——后端 7 个公共接口（29 个测试）、桌面端 Vue 3 双窗口界面（29 个前端单测）、OpenCode V2 桥接插件（10 个单测，自动同步会话执行 + `wintask_*` 任务工具）、通用 MCP 服务（5 个单测，stdio，任意支持 MCP 的客户端可接入）、Rust/Tauri 完整壳层（11 个 Rust 单测，设置持久化、内置 Node 运行时与 API 自动拉起及 Job Object 回收、自动端口选择、托盘、WorkerW/Progman/SHELLDLL_DefView 挂靠、默认定位与发布配置校验、日志）、NSIS 安装包构建与安装/卸载/发布运行验证均已通过（已在 Windows 11 26H2 完成核心功能与桌面挂靠回归；Explorer 重启、托盘真实点击、多屏/混合 DPI 切换等人工项待现场复核）
 - 数据库与运行环境已完成 SQLite 化与零配置改造：目标机不再需要安装 Node.js / PostgreSQL，也无需首次填写配置；数据文件与自动备份保存在用户数据目录
 - OpenCode 集成已落地：OpenCode 会话执行自动同步为 WinTask 任务（待办 / 进行中 / 已完成 + 执行记录），模型也可通过 `wintask_list_tasks` / `wintask_start_task` / `wintask_complete_task` 操作 WinTask 任务
 - 内部设计、验收记录与使用手册仅保留在本地，不随本仓库发布
@@ -15,7 +15,8 @@ WinTask/
 │   └── desktop/             # Tauri 2 + Vue 3 + Vite + Element Plus + Pinia
 ├── packages/
 │   ├── shared/              # @wintask/shared：zod 契约 + TS 类型（前后端唯一来源）
-│   └── opencode-plugin/     # @wintask/opencode-plugin：OpenCode V2 桥接插件（零依赖 ESM）
+│   ├── opencode-plugin/     # @wintask/opencode-plugin：OpenCode V2 桥接插件（零依赖 ESM）
+│   └── wintask-mcp/         # @wintask/mcp：通用 stdio MCP 服务（零依赖，供各客户端接入）
 ├── scripts/                 # 仓库级脚本（collect-release.mjs：收集安装包到 release/）
 ├── release/                 # 发布产物（随仓库提交）：WinTask_0.1.0_x64-setup.exe
 ├── docs/                    # 本地内部设计/计划文档（不提交）
@@ -65,7 +66,7 @@ pnpm install
 pnpm dev:api        # 启动后端（先备份已有库并自动迁移，再监听 http://127.0.0.1:5080；/api/health、/docs）
 pnpm dev:desktop    # 启动桌面端（pnpm tauri dev；M4 完整壳层，会自动探测并拉起本地 API）
 pnpm typecheck      # 全 workspace TypeScript 类型检查（API + 桌面端含测试）
-pnpm test           # 全部测试（API 28 个 + 桌面端 29 个 + OpenCode 插件 10 个，共 67 个）
+pnpm test           # 全部测试（API 29 个 + 桌面端 29 个 + OpenCode 插件 10 个 + MCP 服务 5 个，共 73 个）
 pnpm build          # 构建 API（tsc → apps/api/dist）与桌面端前端（vite → apps/desktop/dist）
 pnpm build:installer   # 打包桌面端并把安装包收集到 release/WinTask_0.1.0_x64-setup.exe
 pnpm collect:installer # 不重新打包，只把已构建的安装包复制到 release/
@@ -105,7 +106,7 @@ pnpm build:installer
 - 卸载：运行安装目录下的 `uninstall.exe`（支持静默 `/S`）。
 - 构建脚本细节：`prepare:api` 使用 `pnpm deploy --prod --offline --config.node-linker=hoisted` 生成无 Junction 的独立 `node_modules`，复制构建机 `node.exe` 到 `resources/api/`，把 `@wintask/shared` 编译为 JS，并用内置 `node.exe` 实际加载一次 `better-sqlite3` 做冒烟校验。
 
-> 说明：`apps/desktop` 已完成 M3 界面与 M4 Rust/Tauri 壳层；`packages/shared` 包含完整任务契约；后端 M1+M2 已完成全部 7 个公共接口并通过 16 个接口测试 + 5 个启动备份测试 + 6 个桥接测试 + 1 个迁移升级测试。Rust 壳层位于 `apps/desktop/src-tauri/src/{settings,api_launcher,commands,tray,desktop_host,logging}.rs`，`cargo test` 当前 11 个单测通过。
+> 说明：`apps/desktop` 已完成 M3 界面与 M4 Rust/Tauri 壳层；`packages/shared` 包含完整任务契约；后端 M1+M2 已完成全部 7 个公共接口并通过 16 个接口测试 + 5 个启动备份测试 + 7 个桥接测试 + 1 个迁移升级测试。Rust 壳层位于 `apps/desktop/src-tauri/src/{settings,api_launcher,commands,tray,desktop_host,logging}.rs`，`cargo test` 当前 11 个单测通过。
 
 ## OpenCode 集成（任务面板 + 任务工具）
 
@@ -120,9 +121,53 @@ pnpm build:installer
 - **桥接接口**（`/api/bridge`，Bearer 令牌）：
   - `PUT /opencode/sessions/:sessionId`（创建/更新会话任务：标题、说明、状态、实时说明）
   - `POST /opencode/sessions/:sessionId/runs/start`、`POST /opencode/sessions/:sessionId/runs/end`（幂等执行记录与状态收尾）
-  - `GET /tasks`（按状态/来源/关键词列出）、`POST /tasks/:id/start`、`POST /tasks/:id/complete`
+  - `GET /tasks`（按状态/来源/关键词列出）、`POST /tasks`（创建任务）、`PATCH /tasks/:id`（部分更新）、`POST /tasks/:id/start`、`POST /tasks/:id/complete`、`GET /tasks/:id/runs`（执行记录）
   - 公共查询：`GET /api/tasks/:id/runs` 返回执行记录（按开始时间倒序）。
 - **前端刷新**：OpenCode 桥接写入不经过 Tauri 窗口，挂件每 2 秒、管理窗口显示时每 3 秒轮询一次（错误态下不轮询，避免打断报错提示）；挂件任务行显示 OpenCode 来源标签与实时说明，管理窗口标题下同样展示。
+
+## MCP 服务（通用任务工具）
+
+- `packages/wintask-mcp/` 提供零依赖的 **stdio MCP 服务**，复用 `bridge.json` 中的端口与 Bearer 令牌调用 `/api/bridge/*`；任何支持 MCP 的客户端（OpenCode、Claude Code、Codex、WorkBuddy 等）配置同一条启动命令即可接入：
+  ```text
+  node D:\container\WinTask\packages\wintask-mcp\index.js
+  ```
+  路径按实际仓库位置调整；也支持 `--bridge-file <路径>` 或环境变量 `WINTASK_BRIDGE_FILE` 指定桥接文件（默认 `%APPDATA%\com.wintask.app\bridge.json`）。
+- 提供的工具：
+  - `wintask_list_tasks`：列出任务（`status` 可选 `Todo/InProgress/Done/all`，默认未完成；支持 `q` 与 `limit`）
+  - `wintask_create_task`：创建任务（标题、描述、状态、优先级、截止日期）
+  - `wintask_update_task`：部分更新标题/描述/状态/优先级/截止日期
+  - `wintask_complete_task`：完成任务并记录一次执行结果（`summary` 写入执行摘要，会话记录为 `mcp:<客户端名>`）
+  - `wintask_get_task_runs`：查询任务的执行记录
+- 配置示例：
+  - WorkBuddy（`~/.workbuddy/mcp.json`，项目级 `.workbuddy/mcp.json`）：
+    ```json
+    {
+      "mcpServers": {
+        "wintask": {
+          "command": "node",
+          "args": ["D:/container/WinTask/packages/wintask-mcp/index.js"]
+        }
+      }
+    }
+    ```
+  - OpenCode（`opencode.json`）：
+    ```json
+    {
+      "mcp": {
+        "servers": {
+          "wintask": {
+            "type": "local",
+            "command": ["node", "D:/container/WinTask/packages/wintask-mcp/index.js"]
+          }
+        }
+      }
+    }
+    ```
+  - Claude Code：`claude mcp add wintask -- node D:/container/WinTask/packages/wintask-mcp/index.js`（或 `.mcp.json` 的 `mcpServers` 写法同 WorkBuddy）；Codex 等其他客户端在各自 MCP 配置中填写相同 `command/args`。
+- 使用注意：
+  - 需要先启动 WinTask；未启动时工具会返回“未找到 WinTask 桥接信息”的友好提示，不影响客户端本身。
+  - MCP 是**按需工具**（模型调用才读写任务）；OpenCode 的“自动观测执行中/已执行”仍由现有 OpenCode 插件提供。其他客户端若需要自动观测执行状态，需要各自接 hook/脚本（另行适配）。OpenCode 同时启用插件与 MCP 时会出现两组任务工具，选其一即可（插件已包含列表/开始/完成工具）。
+  - 协议实现约束：stdio 每行一条 JSON-RPC 消息（JSON-RPC 2.0），支持 `initialize`、`ping`、`tools/list`、`tools/call` 与常见协议版本（`2025-11-25`、`2025-06-18`、`2025-03-26`、`2024-11-05`）；stdout 只输出协议消息，日志仅在 stderr。
 
 ## 桌面端 Rust 壳层（M4）
 
@@ -167,9 +212,10 @@ pnpm build:installer
 
 - 测试框架：Vitest。
 - 后端：`apps/api` 使用 `fastify.inject()`（不监听端口），测试库为内存 SQLite（`test/setup.ts` 设置 `DATABASE_FILE=:memory:`、`BRIDGE_TOKEN=test-bridge-token`，不需要 PostgreSQL 或 `TEST_DATABASE_URL`）；`beforeAll` 调用 `runMigrations()`，`beforeEach` 清空 `task_runs`/`tasks` 并重置 `sqlite_sequence`。
-- 后端 28 个测试：16 个接口行为测试覆盖 T-01~T-16（`/api/health`、POST 默认值/显式字段/只读 `previousStatus`/字段边界与非法值/空描述归一化、列表固定排序与 tiebreaker/多值与单值 status/搜索大小写与 `%` `_` 转义/分页、GET 单条与 404、PUT 全字段更新与 `updatedAt` 递增及 400/404、PUT 与 PATCH 状态流转一致、PATCH 全状态流转与 400/404、DELETE 204 后再 GET/DELETE 404、ProblemDetails 错误格式、CORS、数据库 `previous_status` 不变式）；5 个启动备份测试（测试/内存库跳过、仅已含 tasks 表的库才备份、备份内容一致、保留最新 5 份并忽略无关文件、备份目录推导）；6 个桥接测试（Bearer 令牌校验、会话任务幂等 upsert 与状态流转、执行开始/结束/历史/幂等、多插件实例重复事件去重、缺少开始事件的收尾容错、任务工具接口与 404）；1 个迁移升级测试（含数据的 0000 库升级到 0001 后保留旧任务并补齐新列与 `task_runs` 表）。
+- 后端 29 个测试：16 个接口行为测试覆盖 T-01~T-16（`/api/health`、POST 默认值/显式字段/只读 `previousStatus`/字段边界与非法值/空描述归一化、列表固定排序与 tiebreaker/多值与单值 status/搜索大小写与 `%` `_` 转义/分页、GET 单条与 404、PUT 全字段更新与 `updatedAt` 递增及 400/404、PUT 与 PATCH 状态流转一致、PATCH 全状态流转与 400/404、DELETE 204 后再 GET/DELETE 404、ProblemDetails 错误格式、CORS、数据库 `previous_status` 不变式）；5 个启动备份测试（测试/内存库跳过、仅已含 tasks 表的库才备份、备份内容一致、保留最新 5 份并忽略无关文件、备份目录推导）；7 个桥接测试（Bearer 令牌校验、会话任务幂等 upsert 与状态流转、执行开始/结束/历史/幂等、多插件实例重复事件去重、缺少开始事件的收尾容错、任务工具接口与 404、桥接创建/部分更新/执行记录查询）；1 个迁移升级测试（含数据的 0000 库升级到 0001 后保留旧任务并补齐新列与 `task_runs` 表）。
 - 桌面端 29 个测试（`apps/desktop`，happy-dom，`pnpm --filter @wintask/desktop test`）覆盖前端单测：`utils/date` 本地日期/逾期/临期/跨年/格式化边界（7）；`api/client` 基址（`get_api_base_url`）、超时、外部取消、网络失败、ProblemDetails、204（5）；`widgetStore` 初始化等待 ensure_api、快速添加、乐观勾选回滚、自身事件忽略、删除 404（9）；`managerStore` 懒加载、隐藏置脏、页码收敛、afterCreated/afterEdited、取消静默、300ms 防抖、定向通知（8）。
 - OpenCode 插件 10 个测试（`packages/opencode-plugin`，`node --test`）：标题提取、桥接信息校验与路径解析、桥接文件缺失降级、文本截断、事件同步（执行开始/工具调用/失败）、排队提示词/重命名/成功收尾、`wintask_*` 工具接口调用、WinTask 未运行时的友好提示。
+- MCP 服务 5 个测试（`packages/wintask-mcp`，`node --test`）：桥接信息解析与路径、`initialize`/通知/`ping`/`tools/list` 与错误码、5 个工具的桥接请求与返回文本、WinTask 未运行时的友好错误、stdio 子进程逐行 JSON-RPC 与 stdin 关闭退出。
 - Rust 11 个测试（`apps/desktop/src-tauri`，`cargo test`）：`settings.rs` 默认值与 camelCase 序列化、旧 `apiBaseUrl` 忽略与保存往返、损坏 JSON 备份 `.bak` 回默认；`api_launcher.rs` health JSON 严格校验、Node 主版本解析、内置 Node 优先与系统 Node 回退、首选端口被占用时选空闲端口、回环基址格式化；`desktop_host.rs` 窗口状态文件识别（完整 / 缺失 / 损坏 / 无 `widget` / 字段不完整）、Win11 24H2+ 挂靠目标选择（`SHELLDLL_DefView` 与旧宿主回退）。
 - 质量门禁：`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo fmt --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test`。
 

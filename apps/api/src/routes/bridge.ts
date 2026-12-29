@@ -2,12 +2,17 @@ import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { taskDtoSchema, taskSourceSchema, taskStatusSchema } from '@wintask/shared';
+import {
+  taskDtoSchema,
+  taskRunListResponseSchema,
+  taskSourceSchema,
+  taskStatusSchema,
+} from '@wintask/shared';
 import { env } from '../env.js';
 import { db } from '../db/client.js';
 import { taskRuns, tasks, type TaskRow } from '../db/schema.js';
 import { HttpError, problemDetailsBody } from '../errors.js';
-import { toTaskDto } from '../mappers.js';
+import { toTaskDto, toTaskRunDto } from '../mappers.js';
 import { nextPreviousStatus } from '../taskStatus.js';
 
 const sessionParamsSchema = z.object({ sessionId: z.string().min(1).max(200) });
@@ -58,6 +63,22 @@ const startTaskBodySchema = z.object({
 const completeTaskBodySchema = z.object({
   summary: z.string().trim().max(2000).optional(),
   sessionId: z.string().trim().max(200).optional(),
+});
+
+const createBridgeTaskBodySchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(2000).nullable().optional(),
+  status: taskStatusSchema.optional(),
+  priority: z.enum(['Low', 'Medium', 'High']).optional(),
+  dueDate: z.iso.date().nullable().optional(),
+});
+
+const updateBridgeTaskBodySchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
+  status: taskStatusSchema.optional(),
+  priority: z.enum(['Low', 'Medium', 'High']).optional(),
+  dueDate: z.iso.date().nullable().optional(),
 });
 
 const OPENCODE_SOURCE = 'opencode' as const;
@@ -449,6 +470,134 @@ export async function bridgeRoutes(app: FastifyInstance) {
         .limit(limit)
         .all();
       return { items: rows.map(toTaskDto) };
+    },
+  );
+
+  server.post(
+    '/tasks',
+    {
+      schema: {
+        body: createBridgeTaskBodySchema,
+        response: { 200: taskDtoSchema },
+      },
+    },
+    async (request) => {
+      const body = request.body;
+      const now = new Date();
+      const created = db
+        .insert(tasks)
+        .values({
+          title: body.title,
+          description: cleanText(body.description),
+          status: body.status ?? 'Todo',
+          previousStatus: null,
+          priority: body.priority ?? 'Medium',
+          dueDate: body.dueDate ?? null,
+          source: 'manual',
+          activeDetail: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning()
+        .get();
+      if (!created) {
+        throw new HttpError(500, '服务器内部错误');
+      }
+      return toTaskDto(created);
+    },
+  );
+
+  server.patch(
+    '/tasks/:id',
+    {
+      schema: {
+        params: idParamsSchema,
+        body: updateBridgeTaskBodySchema,
+        response: { 200: taskDtoSchema },
+      },
+    },
+    async (request) => {
+      const updated = db.transaction(
+        (tx) => {
+          const existing = tx
+            .select()
+            .from(tasks)
+            .where(eq(tasks.id, request.params.id))
+            .limit(1)
+            .get();
+          if (!existing) {
+            throw new HttpError(404, '任务不存在');
+          }
+          const body = request.body;
+          const updates: Partial<typeof tasks.$inferInsert> = {};
+          if (body.title !== undefined) {
+            updates.title = body.title;
+          }
+          if (body.description !== undefined) {
+            updates.description = cleanText(body.description);
+          }
+          if (body.priority !== undefined) {
+            updates.priority = body.priority;
+          }
+          if (body.dueDate !== undefined) {
+            updates.dueDate = body.dueDate;
+          }
+          if (body.status !== undefined && body.status !== existing.status) {
+            updates.status = body.status;
+            updates.previousStatus = nextPreviousStatus(
+              existing.status,
+              existing.previousStatus,
+              body.status,
+            );
+            if (body.status !== 'InProgress') {
+              updates.activeDetail = null;
+            }
+          }
+          if (Object.keys(updates).length === 0) {
+            return existing;
+          }
+          updates.updatedAt = new Date();
+          return tx
+            .update(tasks)
+            .set(updates)
+            .where(eq(tasks.id, existing.id))
+            .returning()
+            .get();
+        },
+        { behavior: 'immediate' },
+      );
+      if (!updated) {
+        throw new HttpError(404, '任务不存在');
+      }
+      return toTaskDto(updated);
+    },
+  );
+
+  server.get(
+    '/tasks/:id/runs',
+    {
+      schema: {
+        params: idParamsSchema,
+        response: { 200: taskRunListResponseSchema },
+      },
+    },
+    async (request) => {
+      const existing = db
+        .select({ id: tasks.id })
+        .from(tasks)
+        .where(eq(tasks.id, request.params.id))
+        .limit(1)
+        .get();
+      if (!existing) {
+        throw new HttpError(404, '任务不存在');
+      }
+      const rows = db
+        .select()
+        .from(taskRuns)
+        .where(eq(taskRuns.taskId, request.params.id))
+        .orderBy(desc(taskRuns.startedAt), desc(taskRuns.id))
+        .all();
+      return { items: rows.map(toTaskRunDto) };
     },
   );
 

@@ -1,0 +1,16 @@
+{
+  "name": "@wintask/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WinTask MCP server (stdio): exposes WinTask task tools to any MCP-capable client",
+  "bin": {
+    "wintask-mcp": "./index.js"
+  },
+  "exports": {
+    ".": "./server.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

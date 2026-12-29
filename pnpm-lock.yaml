@@ -291,6 +291,8 @@ importers:
         specifier: ^4.0.0
         version: 4.6.7
 
+  packages/wintask-mcp: {}
+
 packages:
 
   '@babel/helper-string-parser@7.29.20':
