@@ -10,6 +10,8 @@
     "dev:desktop": "pnpm --filter @wintask/desktop tauri dev",
     "dev:api": "pnpm --filter @wintask/api dev",
     "build": "pnpm -r --if-present build",
+    "build:installer": "pnpm --filter @wintask/desktop tauri build && pnpm collect:installer",
+    "collect:installer": "node scripts/collect-release.mjs",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm -r --if-present test"
   }

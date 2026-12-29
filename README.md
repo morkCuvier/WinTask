@@ -16,8 +16,13 @@ WinTask/
 ├── packages/
 │   ├── shared/              # @wintask/shared：zod 契约 + TS 类型（前后端唯一来源）
 │   └── opencode-plugin/     # @wintask/opencode-plugin：OpenCode V2 桥接插件（零依赖 ESM）
+├── scripts/                 # 仓库级脚本（collect-release.mjs：收集安装包到 release/）
+├── release/                 # 发布产物（本地生成、不提交）：WinTask_0.1.0_x64-setup.exe
+├── docs/                    # 本地内部设计/计划文档（不提交）
+├── installSys/              # 本机安装目录示例（本地目录，不提交）
 ├── pnpm-workspace.yaml
 ├── package.json
+├── rust-toolchain.toml
 └── pnpm-lock.yaml
 ```
 
@@ -62,6 +67,8 @@ pnpm dev:desktop    # 启动桌面端（pnpm tauri dev；M4 完整壳层，会�
 pnpm typecheck      # 全 workspace TypeScript 类型检查（API + 桌面端含测试）
 pnpm test           # 全部测试（API 28 个 + 桌面端 29 个 + OpenCode 插件 10 个，共 67 个）
 pnpm build          # 构建 API（tsc → apps/api/dist）与桌面端前端（vite → apps/desktop/dist）
+pnpm build:installer   # 打包桌面端并把安装包收集到 release/WinTask_0.1.0_x64-setup.exe
+pnpm collect:installer # 不重新打包，只把已构建的安装包复制到 release/
 
 # 把 OpenCode 插件安装到全局插件目录（~/.config/opencode/plugins/wintask-bridge）
 pnpm --filter @wintask/opencode-plugin sync-plugin
@@ -81,15 +88,17 @@ pnpm --filter @wintask/api db:migrate   # drizzle-kit migrate 应用迁移（API
 桌面端打包（M5，输出 NSIS 安装包）：
 
 ```powershell
-pnpm --filter @wintask/desktop tauri build
-# 产物：apps/desktop/src-tauri/target/release/bundle/nsis/WinTask_0.1.0_x64-setup.exe
+pnpm build:installer
+# 产物：release/WinTask_0.1.0_x64-setup.exe（根目录 release/ 下直接可见）
+# 等价步骤：pnpm --filter @wintask/desktop tauri build 先生成到
+# apps/desktop/src-tauri/target/release/bundle/nsis/，再执行 pnpm collect:installer 复制到 release/
 # 首次构建需要联网下载 NSIS 工具链（本机已缓存）；beforeBuildCommand 会自动执行
 # 根构建 + apps/desktop/scripts/prepare-api-resources.mjs 准备 resources/api
 ```
 
 安装与首次运行：
 
-- 安装包为按当前用户安装（无需管理员），默认安装到 `%LOCALAPPDATA%\WinTask`。
+- 安装包为按当前用户安装（无需管理员），默认安装到 `%LOCALAPPDATA%\WinTask`；安装时也可自定义目录（例如本机使用的 `installSys/`）。程序文件放在安装目录，数据位置与安装目录无关。
 - 目标机无需安装 Node.js 或 PostgreSQL，也无需首次配置；安装后双击运行即自动拉起随包 API。
 - 数据位置：`%APPDATA%\com.wintask.app\wintask.db`；启动备份在 `%APPDATA%\com.wintask.app\backups\`（保留最近 5 份）。升级/卸载不会删除数据库与备份。
 - 端口：优先 5080（开发时复用外部 `pnpm dev:api` 的 5080 实例）；被其他程序占用时自动选择空闲回环端口，前端自动获取实际端口，无需手工配置。
