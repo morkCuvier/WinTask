@@ -17,7 +17,7 @@ WinTask/
 │   ├── shared/              # @wintask/shared：zod 契约 + TS 类型（前后端唯一来源）
 │   └── opencode-plugin/     # @wintask/opencode-plugin：OpenCode V2 桥接插件（零依赖 ESM）
 ├── scripts/                 # 仓库级脚本（collect-release.mjs：收集安装包到 release/）
-├── release/                 # 发布产物（本地生成、不提交）：WinTask_0.1.0_x64-setup.exe
+├── release/                 # 发布产物（随仓库提交）：WinTask_0.1.0_x64-setup.exe
 ├── docs/                    # 本地内部设计/计划文档（不提交）
 ├── installSys/              # 本机安装目录示例（本地目录，不提交）
 ├── pnpm-workspace.yaml

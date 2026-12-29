@@ -8,8 +8,7 @@ coverage/
 **/target/
 apps/desktop/src-tauri/resources/
 
-# collected installer & local installed application (not published)
-/release/
+# local installed application (not published)
 /installSys/
 
 # local environment & secrets
