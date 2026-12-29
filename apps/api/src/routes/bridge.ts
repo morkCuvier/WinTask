@@ -36,6 +36,19 @@ const runEndBodySchema = z.object({
   status: z.enum(['succeeded', 'failed', 'interrupted']),
   summary: z.string().trim().max(2000).nullable().optional(),
   detail: z.string().trim().max(500).nullable().optional(),
+  title: z.string().trim().min(1).max(200).optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
+});
+
+const sessionSummaryBodySchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(2000).nullable().optional(),
+  summary: z.string().trim().max(2000).nullable().optional(),
+});
+
+const sessionSummaryResponseSchema = z.object({
+  task: taskDtoSchema,
+  runId: z.number().int().positive().nullable(),
 });
 
 const runRefSchema = z.object({
@@ -416,6 +429,10 @@ export async function bridgeRoutes(app: FastifyInstance) {
               status: nextStatus,
               previousStatus: nextPreviousStatus(task.status, task.previousStatus, nextStatus),
               activeDetail: cleanText(body.detail),
+              ...(body.title !== undefined ? { title: cleanText(body.title) ?? task.title } : {}),
+              ...(body.description !== undefined
+                ? { description: cleanText(body.description) }
+                : {}),
               updatedAt: now,
             })
             .where(eq(tasks.id, task.id))
@@ -425,6 +442,67 @@ export async function bridgeRoutes(app: FastifyInstance) {
             throw new HttpError(500, '服务器内部错误');
           }
           return { taskId: updated.id, runId };
+        },
+        { behavior: 'immediate' },
+      );
+    },
+  );
+
+  server.post(
+    '/opencode/sessions/:sessionId/summary',
+    {
+      schema: {
+        params: sessionParamsSchema,
+        body: sessionSummaryBodySchema,
+        response: { 200: sessionSummaryResponseSchema },
+      },
+    },
+    async (request) => {
+      const { sessionId } = request.params;
+      const body = request.body;
+      return db.transaction(
+        (tx) => {
+          const existing = tx
+            .select()
+            .from(tasks)
+            .where(and(eq(tasks.source, OPENCODE_SOURCE), eq(tasks.externalId, sessionId)))
+            .limit(1)
+            .get();
+          if (!existing) {
+            throw new HttpError(404, '任务不存在');
+          }
+          const now = new Date();
+          const updates: Partial<typeof tasks.$inferInsert> = {
+            title: body.title,
+            updatedAt: now,
+          };
+          if (body.description !== undefined) {
+            updates.description = cleanText(body.description);
+          }
+          const updated = tx
+            .update(tasks)
+            .set(updates)
+            .where(eq(tasks.id, existing.id))
+            .returning()
+            .get();
+          if (!updated) {
+            throw new HttpError(500, '服务器内部错误');
+          }
+
+          const latestRun = tx
+            .select()
+            .from(taskRuns)
+            .where(eq(taskRuns.taskId, existing.id))
+            .orderBy(desc(taskRuns.id))
+            .limit(1)
+            .get();
+          if (latestRun && body.summary !== undefined) {
+            tx.update(taskRuns)
+              .set({ summary: cleanText(body.summary) })
+              .where(eq(taskRuns.id, latestRun.id))
+              .run();
+          }
+          return { task: toTaskDto(updated), runId: latestRun ? latestRun.id : null };
         },
         { behavior: 'immediate' },
       );

@@ -206,6 +206,67 @@ describe('opencode bridge API', () => {
     expect(runs.json().items[0]).toMatchObject({ status: 'succeeded', sessionId: 'ses_dup' });
   });
 
+  it('applies a user-triggered summary to the session task and latest run', async () => {
+    const started = await startRun('ses_sum', {
+      runId: 'run-sum',
+      title: 'OpenCode 执行中 · WinTask',
+    });
+    expect(started.statusCode).toBe(200);
+    const ended = await endRun('ses_sum', {
+      runId: 'run-sum',
+      status: 'succeeded',
+      title: 'OpenCode 任务 · WinTask',
+    });
+    expect(ended.statusCode).toBe(200);
+
+    const before = await app.inject({ method: 'GET', url: '/api/tasks/1' });
+    expect(before.json()).toMatchObject({
+      title: 'OpenCode 任务 · WinTask',
+      description: null,
+      status: 'Done',
+      source: 'opencode',
+    });
+
+    const summary = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/opencode/sessions/ses_sum/summary',
+      headers: AUTH,
+      payload: {
+        title: '补齐租户启停字段',
+        description: '实现：补齐租户启停数据库字段并验证\n方式：修改迁移与接口，运行测试',
+        summary: '补齐字段并通过验证',
+      },
+    });
+    expect(summary.statusCode).toBe(200);
+    expect(summary.json()).toMatchObject({
+      runId: 1,
+      task: {
+        id: 1,
+        title: '补齐租户启停字段',
+        description: '实现：补齐租户启停数据库字段并验证\n方式：修改迁移与接口，运行测试',
+        status: 'Done',
+      },
+    });
+
+    const runs = await getRuns(1);
+    expect(runs.json().items[0]).toMatchObject({ status: 'succeeded', summary: '补齐字段并通过验证' });
+
+    const missing = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/opencode/sessions/ses_missing/summary',
+      headers: AUTH,
+      payload: { title: '不存在的会话' },
+    });
+    expect(missing.statusCode).toBe(404);
+    const invalid = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/opencode/sessions/ses_sum/summary',
+      headers: AUTH,
+      payload: { title: '   ' },
+    });
+    expect(invalid.statusCode).toBe(400);
+  });
+
   it('tolerates an end event without a prior start (plugin reload / missed event)', async () => {
     const end = await endRun('ses_lost', {
       runId: 'run-lost',

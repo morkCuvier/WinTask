@@ -3,9 +3,15 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
   bridgeRequest,
+  buildFallbackSummary,
+  buildSummaryPrompt,
+  collectTurnMaterial,
   createWintaskPlugin,
+  extractGeneratedText,
   isOwnLocation,
   parseBridgeInfo,
+  parseSummaryJson,
+  projectNameFrom,
   resolveBridgeFile,
   toTaskTitle,
   truncateText,
@@ -20,15 +26,30 @@ const BRIDGE_RAW = JSON.stringify({
 
 const fakeReadFile = () => BRIDGE_RAW;
 
-function createFakeCtx(events = [], options = {}) {
+function createFakeCtx(events = [], options = {}, sessionApi = {}) {
   const hooks = {};
   const tools = [];
+  const commands = [];
+  const generatedPrompts = [];
   let namespace = null;
   const ctx = {
     options,
+    location: sessionApi.location,
     session: {
       hook: async (name, callback) => {
         hooks[name] = callback;
+        return { dispose() {} };
+      },
+      context: async () => sessionApi.context ?? { data: [] },
+      get: async () => sessionApi.get ?? { title: '' },
+      generate: async (input) => {
+        generatedPrompts.push(input);
+        return sessionApi.generate ?? { text: '' };
+      },
+    },
+    command: {
+      transform: async (callback) => {
+        callback({ add: (definition) => commands.push(definition) });
         return { dispose() {} };
       },
     },
@@ -65,7 +86,7 @@ function createFakeCtx(events = [], options = {}) {
         })(),
     },
   };
-  return { ctx, hooks, tools, getNamespace: () => namespace };
+  return { ctx, hooks, tools, commands, generatedPrompts, getNamespace: () => namespace };
 }
 
 function createFakeFetch(requests, responseFor = () => ({})) {
@@ -165,6 +186,72 @@ describe('plugin helpers', () => {
     // 事件或上下文没有 location 时不丢弃，交给后续状态判断兜底。
     assert.equal(isOwnLocation({ type: 'session.idle' }, ctx), true);
     assert.equal(isOwnLocation({ location: { directory: 'C:/x' } }, {}), true);
+    assert.equal(projectNameFrom({ location: { directory: 'D:/code/WinTask' } }, ctx), 'WinTask');
+    assert.equal(projectNameFrom({}, {}), '');
+  });
+
+  it('collects turn material, builds prompts and parses model summary JSON', () => {
+    const messages = [
+      { type: 'user', text: '把租户启停字段补齐' },
+      {
+        type: 'assistant',
+        content: [
+          { type: 'tool', name: 'edit' },
+          { type: 'text', text: '# 已补齐字段\n修改了迁移与接口并运行测试。' },
+          { type: 'tool', name: 'shell' },
+          { type: 'tool', name: 'edit' },
+        ],
+        snapshot: { files: ['apps/api/src/db/schema.ts', 'apps/api/drizzle/0002.sql'] },
+      },
+    ];
+    const material = collectTurnMaterial(messages);
+    assert.deepEqual(material.files, [
+      'apps/api/src/db/schema.ts',
+      'apps/api/drizzle/0002.sql',
+    ]);
+    assert.deepEqual(material.tools, [
+      { name: 'edit', count: 2 },
+      { name: 'shell', count: 1 },
+    ]);
+    assert.match(material.finalText, /已补齐字段/);
+
+    const prompt = buildSummaryPrompt({
+      sessionTitle: '租户启停功能',
+      ...material,
+    });
+    assert.match(prompt, /只输出一个 JSON 对象/);
+    assert.match(prompt, /租户启停功能/);
+    assert.doesNotMatch(prompt, /把租户启停字段补齐/);
+    assert.match(prompt, /edit×2/);
+
+    assert.deepEqual(
+      parseSummaryJson('```json\n{"title":"补齐字段","achieved":"完成补齐","how":"修改迁移"}\n```'),
+      { title: '补齐字段', achieved: '完成补齐', how: '修改迁移' },
+    );
+    assert.deepEqual(
+      parseSummaryJson('说明文字 {"title":"标题","achieved":"实现","how":"方式"} 后缀'),
+      { title: '标题', achieved: '实现', how: '方式' },
+    );
+    assert.equal(parseSummaryJson('不是 JSON'), null);
+    assert.equal(parseSummaryJson('{}'), null);
+    assert.deepEqual(parseSummaryJson('{"title":"只有标题"}'), {
+      title: '只有标题',
+      achieved: null,
+      how: null,
+    });
+
+    assert.equal(extractGeneratedText('纯文本'), '纯文本');
+    assert.equal(extractGeneratedText({ text: '对象文本' }), '对象文本');
+    assert.equal(
+      extractGeneratedText({ content: [{ type: 'text', text: '片段一' }, { type: 'text', text: '片段二' }] }),
+      '片段一\n片段二',
+    );
+    assert.equal(extractGeneratedText(undefined), '');
+
+    const fallback = buildFallbackSummary(material, '租户启停功能', 'OpenCode 会话');
+    assert.equal(fallback.title, '已补齐字段');
+    assert.match(fallback.how, /修改文件：apps\/api\/src\/db\/schema\.ts/);
+    assert.match(fallback.how, /使用工具：edit×2、shell×1/);
   });
 });
 
@@ -198,7 +285,7 @@ describe('plugin runtime', () => {
     assert.equal(requests[0].authorization, 'Bearer test-token-123');
     assert.deepEqual(requests[0].body, {
       runId: 'evt_start_1',
-      title: '修复登录',
+      title: 'OpenCode 执行中',
       detail: 'OpenCode 执行中',
     });
 
@@ -207,7 +294,7 @@ describe('plugin runtime', () => {
     assert.deepEqual(requests[1].body, {
       activeDetail: '工具执行中',
       status: 'InProgress',
-      title: '修复登录',
+      title: 'OpenCode 执行中',
     });
 
     assert.equal(requests[2].url, 'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_1/runs/end');
@@ -215,39 +302,171 @@ describe('plugin runtime', () => {
       runId: 'evt_start_1',
       status: 'failed',
       summary: '模型超时',
+      title: 'OpenCode 任务（失败）',
     });
     cleanup?.();
   });
 
-  it('handles queued prompts, renames and successful completion', async () => {
+  it('handles queued prompts, renames and successful completion without auto summary', async () => {
     const requests = [];
     const fetchImpl = createFakeFetch(requests);
-    const { ctx, hooks } = createFakeCtx(
+    const { ctx, hooks, generatedPrompts } = createFakeCtx(
       [
-        { type: 'session.inbox.enqueued', data: { sessionID: 'ses_2', inboxID: 'm1', item: { type: 'user', delivery: 'queue', payload: { text: '整理周报' } } } },
-        { type: 'session.execution.started', data: { sessionID: 'ses_2' } },
-        { type: 'session.renamed', data: { sessionID: 'ses_2', title: '整理本周周报' } },
-        { type: 'session.execution.succeeded', data: { sessionID: 'ses_2' } },
+        {
+          type: 'session.inbox.enqueued',
+          location: { directory: 'D:/code/WinTask' },
+          data: {
+            sessionID: 'ses_2',
+            inboxID: 'm1',
+            item: { type: 'user', delivery: 'queue', payload: { text: '整理周报' } },
+          },
+        },
+        {
+          id: 'evt_2',
+          type: 'session.execution.started',
+          location: { directory: 'D:/code/WinTask' },
+          data: { sessionID: 'ses_2' },
+        },
+        {
+          type: 'session.renamed',
+          location: { directory: 'D:/code/WinTask' },
+          data: { sessionID: 'ses_2', title: '整理本周周报' },
+        },
+        {
+          type: 'session.execution.succeeded',
+          location: { directory: 'D:/code/WinTask' },
+          data: { sessionID: 'ses_2' },
+        },
       ],
       { detailThrottleMs: 0 },
     );
-    let counter = 0;
     const plugin = createWintaskPlugin({
       fetchImpl,
       readFile: fakeReadFile,
-      makeRunId: () => `run-${(counter += 1)}`,
+      makeRunId: () => 'run-fixed',
       now: () => 1000,
     });
     const cleanup = await plugin.setup(ctx);
+    hooks.prompt({ sessionID: 'ses_2', prompt: { text: '请把本周工作整理成周报' } });
 
-    await waitFor(() => requests.length >= 4);
-    assert.deepEqual(requests[0].body, { title: '整理周报', status: 'Todo', activeDetail: '排队等待执行' });
+    await waitFor(() => requests.length >= 3);
+    assert.deepEqual(requests[0].body, {
+      title: 'OpenCode 排队中 · WinTask',
+      status: 'Todo',
+      activeDetail: '排队等待执行',
+    });
     assert.equal(requests[1].url.endsWith('/runs/start'), true);
-    assert.equal(requests[1].body.title, '整理周报');
-    assert.equal(requests[2].url.endsWith('/sessions/ses_2'), true);
-    assert.deepEqual(requests[2].body, { title: '整理本周周报' });
-    assert.equal(requests[3].url.endsWith('/runs/end'), true);
-    assert.deepEqual(requests[3].body, { runId: 'run-1', status: 'succeeded' });
+    assert.deepEqual(requests[1].body, {
+      runId: 'evt_2',
+      title: 'OpenCode 执行中 · WinTask',
+      detail: 'OpenCode 执行中',
+    });
+    assert.equal(requests[2].url.endsWith('/runs/end'), true);
+    assert.deepEqual(requests[2].body, {
+      runId: 'evt_2',
+      status: 'succeeded',
+      title: 'OpenCode 任务 · WinTask',
+    });
+    // 标题和请求体里都不出现用户指令原文；执行成功不自动调用模型总结。
+    assert.equal(generatedPrompts.length, 0);
+    assert.doesNotMatch(JSON.stringify(requests), /整理成周报/);
+    cleanup?.();
+  });
+
+  it('registers /wintask-summary command and writes the model summary only when invoked', async () => {
+    const requests = [];
+    const fetchImpl = createFakeFetch(requests, () => ({
+      task: { id: 8, title: '补齐租户启停字段' },
+      runId: 3,
+    }));
+    const { ctx, commands, generatedPrompts } = createFakeCtx(
+      [],
+      { detailThrottleMs: 0 },
+      {
+        get: { title: '租户启停数据库补齐' },
+        context: {
+          data: [
+            { type: 'user', text: '请把租户启停字段补齐并测试' },
+            {
+              type: 'assistant',
+              content: [
+                { type: 'tool', name: 'edit' },
+                { type: 'text', text: '# 已补齐租户启停字段\n修改了迁移与接口并运行测试。' },
+                { type: 'tool', name: 'shell' },
+              ],
+              snapshot: { files: ['apps/api/src/db/schema.ts', 'apps/api/drizzle/0002.sql'] },
+            },
+          ],
+        },
+        generate: {
+          text: '```json\n{"title":"补齐租户启停字段","achieved":"补齐数据库字段并验证","how":"修改迁移与接口，运行测试"}\n```',
+        },
+      },
+    );
+    const plugin = createWintaskPlugin({ fetchImpl, readFile: fakeReadFile });
+    const cleanup = await plugin.setup(ctx);
+
+    assert.deepEqual(
+      commands.map((command) => command.name),
+      ['wintask-summary'],
+    );
+    assert.equal(generatedPrompts.length, 0);
+    await commands[0].execute({ sessionID: 'ses_cmd' });
+
+    assert.equal(generatedPrompts.length, 1);
+    assert.equal(generatedPrompts[0].sessionID, 'ses_cmd');
+    assert.match(generatedPrompts[0].prompt, /最终回复：/);
+    assert.match(generatedPrompts[0].prompt, /apps\/api\/src\/db\/schema\.ts/);
+    assert.doesNotMatch(generatedPrompts[0].prompt, /请把租户启停字段补齐并测试/);
+
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, 'POST');
+    assert.equal(
+      requests[0].url,
+      'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_cmd/summary',
+    );
+    assert.equal(requests[0].authorization, 'Bearer test-token-123');
+    assert.deepEqual(requests[0].body, {
+      title: '补齐租户启停字段',
+      description: '实现：补齐数据库字段并验证\n方式：修改迁移与接口，运行测试',
+      summary: '实现：补齐数据库字段并验证\n方式：修改迁移与接口，运行测试',
+    });
+    cleanup?.();
+  });
+
+  it('falls back to extracted summary text when the model returns non-JSON', async () => {
+    const requests = [];
+    const fetchImpl = createFakeFetch(requests, () => ({
+      task: { id: 9, title: '已修复登录问题' },
+      runId: 4,
+    }));
+    const { ctx, commands, generatedPrompts } = createFakeCtx(
+      [],
+      {},
+      {
+        context: {
+          data: [
+            { type: 'user', text: '修复登录问题' },
+            {
+              type: 'assistant',
+              content: [{ type: 'text', text: '# 已修复登录问题\n调整了校验逻辑。' }],
+              snapshot: { files: ['apps/api/src/routes/auth.ts'] },
+            },
+          ],
+        },
+        generate: { text: '模型返回了非 JSON 的说明文字' },
+      },
+    );
+    const plugin = createWintaskPlugin({ fetchImpl, readFile: fakeReadFile });
+    const cleanup = await plugin.setup(ctx);
+    await commands[0].execute({ sessionID: 'ses_fallback' });
+
+    assert.equal(generatedPrompts.length, 1);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].body.title, '已修复登录问题');
+    assert.match(requests[0].body.description, /^实现：/);
+    assert.match(requests[0].body.description, /方式：修改文件：apps\/api\/src\/routes\/auth\.ts/);
+    assert.equal(requests[0].body.summary, requests[0].body.description);
     cleanup?.();
   });
 

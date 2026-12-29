@@ -81,14 +81,19 @@ async function loadRuns(): Promise<void> {
 }
 
 watch(
-  () => [props.modelValue, props.task?.id] as const,
-  ([visible, taskId]) => {
-    if (visible && taskId !== undefined) {
-      runs.value = [];
-      void loadRuns();
-    } else {
+  () => [props.modelValue, props.task?.id, props.task?.updatedAt] as const,
+  ([visible, taskId, updatedAt], previous) => {
+    if (!visible || taskId === undefined) {
       requestSeq += 1;
+      return;
     }
+    const previousVisible = previous?.[0] ?? false;
+    const previousTaskId = previous?.[1];
+    if (!previousVisible || previousTaskId !== taskId) {
+      runs.value = [];
+    }
+    void updatedAt;
+    void loadRuns();
   },
 );
 </script>
@@ -101,6 +106,10 @@ watch(
     class="runs-dialog"
     @update:model-value="emit('update:modelValue', $event)"
   >
+    <div v-if="task?.description" class="runs-summary">
+      <div class="runs-summary-title">任务总结</div>
+      <div class="runs-summary-text">{{ task.description }}</div>
+    </div>
     <div v-if="loading" class="runs-state">加载中…</div>
     <div v-else-if="errorMessage" class="runs-state runs-state--error">{{ errorMessage }}</div>
     <div v-else-if="runs.length === 0" class="runs-state">暂无执行记录</div>
@@ -119,6 +128,29 @@ watch(
 </template>
 
 <style scoped>
+.runs-summary {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: #f8fafc;
+}
+
+.runs-summary-title {
+  margin-bottom: 4px;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.runs-summary-text {
+  color: var(--color-text);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .runs-state {
   padding: 24px 0;
   color: var(--color-text-secondary);

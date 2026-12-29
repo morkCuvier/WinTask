@@ -23,6 +23,14 @@ const confirmVisible = ref(false);
 const deletingTask = ref<TaskDto | null>(null);
 const runsDialogVisible = ref(false);
 const runsTask = ref<TaskDto | null>(null);
+// 记录弹窗跟随列表轮询更新（总结写入后立即显示新标题与描述）。
+const runsTaskCurrent = computed(() => {
+  const selected = runsTask.value;
+  if (!selected) {
+    return null;
+  }
+  return store.tasks.find((task) => task.id === selected.id) ?? selected;
+});
 
 const selectedTask = computed(
   () => store.tasks.find((task) => task.id === selectedTaskId.value) ?? null,
@@ -345,7 +353,7 @@ onUnmounted(() => {
       :task-title="deletingTask?.title ?? ''"
       @confirm="confirmRemove"
     />
-    <TaskRunsDialog v-model="runsDialogVisible" :task="runsTask" />
+    <TaskRunsDialog v-model="runsDialogVisible" :task="runsTaskCurrent" />
   </main>
 </template>
 

@@ -97,6 +97,189 @@ export function isOwnLocation(event, ctx) {
   return own === eventDir;
 }
 
+/** 取事件/插件所在目录的项目名，用于区分不同项目的 OpenCode 任务（不包含任何提示词内容）。 */
+export function projectNameFrom(event, ctx) {
+  const directory =
+    event?.location?.directory ??
+    (typeof ctx?.location === 'string' ? ctx.location : ctx?.location?.directory);
+  if (typeof directory !== 'string' || !directory.trim()) {
+    return '';
+  }
+  return path.basename(directory.trim()).slice(0, 40);
+}
+
+/** 从 ctx.session.generate 的返回值中提取文本（不同版本可能返回字符串或带 text/content 的对象）。 */
+export function extractGeneratedText(result) {
+  if (typeof result === 'string') {
+    return result;
+  }
+  if (result && typeof result === 'object') {
+    if (typeof result.text === 'string') {
+      return result.text;
+    }
+    if (Array.isArray(result.content)) {
+      return result.content
+        .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
+        .map((part) => part.text)
+        .join('\n');
+    }
+  }
+  return '';
+}
+
+/** 解析模型返回的总结 JSON；允许 Markdown 代码块包裹，字段缺失时返回 null 交给兜底。 */
+export function parseSummaryJson(text) {
+  if (typeof text !== 'string' || !text.trim()) {
+    return null;
+  }
+  let candidate = text.trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(candidate);
+  if (fenced) {
+    candidate = fenced[1].trim();
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    const start = candidate.indexOf('{');
+    const end = candidate.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        parsed = JSON.parse(candidate.slice(start, end + 1));
+      } catch {
+        parsed = null;
+      }
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+  const title = truncateText(parsed.title, 200);
+  const achieved = truncateText(parsed.achieved, 800);
+  const how = truncateText(parsed.how, 800);
+  if (!title && !achieved && !how) {
+    return null;
+  }
+  return { title, achieved, how };
+}
+
+/**
+ * 从会话上下文中提取当前一轮执行的总结素材：
+ * 最后一条用户消息之后的 assistant 消息 → 最终文本、改动文件、工具调用次数。
+ * 不保留用户提示词原文，只用于向模型生成总结。
+ */
+export function collectTurnMaterial(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  let lastUserIndex = -1;
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    if (list[index]?.type === 'user') {
+      lastUserIndex = index;
+      break;
+    }
+  }
+  const turn = lastUserIndex >= 0 ? list.slice(lastUserIndex + 1) : list;
+  const assistants = turn.filter((message) => message?.type === 'assistant');
+  let finalText = '';
+  for (let index = assistants.length - 1; index >= 0; index -= 1) {
+    const content = Array.isArray(assistants[index].content) ? assistants[index].content : [];
+    const text = content
+      .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+      .map((part) => part.text.trim())
+      .filter(Boolean)
+      .join('\n')
+      .trim();
+    if (text) {
+      finalText = text;
+      break;
+    }
+  }
+
+  const files = new Set();
+  const toolCounts = new Map();
+  for (const message of assistants) {
+    if (Array.isArray(message.snapshot?.files)) {
+      for (const file of message.snapshot.files) {
+        if (typeof file === 'string' && file.trim()) {
+          files.add(file.trim());
+        }
+      }
+    }
+    if (Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (part?.type === 'tool' && typeof part.name === 'string' && part.name.trim()) {
+          toolCounts.set(part.name.trim(), (toolCounts.get(part.name.trim()) ?? 0) + 1);
+        }
+      }
+    }
+  }
+
+  return {
+    finalText: truncateText(finalText, 4000) ?? '',
+    files: [...files].slice(0, 30),
+    tools: [...toolCounts.entries()].map(([name, count]) => ({ name, count })),
+  };
+}
+
+/** 构建让模型输出严格 JSON 的总结指令（仅在用户执行 /wintask-summary 命令时调用）。 */
+export function buildSummaryPrompt({ sessionTitle, finalText, files = [], tools = [] }) {
+  const fileText = files.length > 0 ? files.join('、') : '（无记录）';
+  const toolText =
+    tools.length > 0 ? tools.map((item) => `${item.name}×${item.count}`).join('、') : '（无记录）';
+  return [
+    '请作为任务总结助手，根据下面 OpenCode 会话的执行信息，总结这次会话的成果。',
+    '只输出一个 JSON 对象，不要 Markdown 代码块或额外说明，字段如下：',
+    '{"title":"不超过40字的成果标题，说明实现了什么","achieved":"1-3句话说明实现了什么","how":"1-3句话说明如何实现（关键步骤、修改文件、工具）"}',
+    sessionTitle ? `会话标题：${sessionTitle}` : '',
+    `最终回复：\n${finalText || '（无文本回复）'}`,
+    `改动文件：${fileText}`,
+    `使用工具：${toolText}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** 模型总结不可用时的确定性兜底：从最终回复与文件/工具信息拼出简洁总结。 */
+export function buildFallbackSummary(material, sessionTitle, defaultTitle = DEFAULT_TITLE) {
+  const firstLine =
+    (material.finalText ?? '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean) ?? '';
+  const cleanedTitle = firstLine
+    .replace(/^#{1,6}\s*/, '')
+    .replace(/^[-*+]\s+/, '')
+    .replace(/^>\s*/, '')
+    .replace(/^`+|`+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const title =
+    truncateText(cleanedTitle, 60) ??
+    truncateText(sessionTitle, 60) ??
+    truncateText(defaultTitle, 60) ??
+    DEFAULT_TITLE;
+  const achieved = truncateText(material.finalText, 300) ?? '完成了一次 OpenCode 会话执行';
+  const howParts = [];
+  if (material.files.length > 0) {
+    const shown = material.files.slice(0, 5).join('、');
+    howParts.push(
+      `修改文件：${shown}${material.files.length > 5 ? ` 等 ${material.files.length} 个` : ''}`,
+    );
+  }
+  if (material.tools.length > 0) {
+    howParts.push(
+      `使用工具：${material.tools
+        .slice(0, 6)
+        .map((item) => `${item.name}×${item.count}`)
+        .join('、')}`,
+    );
+  }
+  return {
+    title,
+    achieved,
+    how: howParts.join('；') || '未记录实现细节',
+  };
+}
+
 /** 解析并校验 bridge.json；只接受本机回环地址，避免把令牌发到外部主机。 */
 export function parseBridgeInfo(raw) {
   let info;
@@ -238,9 +421,8 @@ export function createWintaskPlugin(deps = {}) {
       const now = deps.now ?? (() => Date.now());
       const detailThrottleMs = Number(options.detailThrottleMs ?? 500);
 
-      // sessionID -> { title?, runId?, lastDetailAt? }
+      // sessionID -> { title?, sessionTitle?, project?, runId?, lastDetailAt? }
       const sessions = new Map();
-      const pendingTitles = new Map();
 
       const call = (method, apiPath, body) =>
         bridgeRequest(bridgeFile, method, apiPath, body, { fetchImpl, readFile });
@@ -276,18 +458,14 @@ export function createWintaskPlugin(deps = {}) {
         await call('PUT', `/api/bridge/opencode/sessions/${encodeSession(sessionId)}`, body);
       }
 
-      // 1) 捕获用户提示词，作为尚未生成会话标题时的任务标题来源。
+      // 1) 捕获提示词进入的会话（只登记会话存在，不保存提示词原文，避免指令泄露到任务标题）。
       if (ctx.session && typeof ctx.session.hook === 'function') {
         try {
           await ctx.session.hook('prompt', (event) => {
             const sessionId = event?.sessionID;
-            const text = event?.prompt?.text;
-            if (!sessionId || typeof text !== 'string') {
-              return;
+            if (sessionId) {
+              sessionState(sessionId);
             }
-            const title = toTaskTitle(text);
-            pendingTitles.set(sessionId, title);
-            sessionState(sessionId).title = title;
           });
         } catch (error) {
           console.error('[wintask] 注册 prompt hook 失败', error);
@@ -428,7 +606,105 @@ export function createWintaskPlugin(deps = {}) {
         }
       }
 
-      // 4) 事件订阅：把 OpenCode 会话执行同步为 WinTask 任务与执行记录。
+      function neutralTitle(project, label) {
+        return project ? `${label} · ${project}` : label;
+      }
+
+      // 4) 手动触发的模型总结命令（只有用户执行 /wintask-summary 才会调用模型，不自动执行）。
+      async function summarizeSession(sessionId) {
+        const state = sessions.get(sessionId);
+        let messages = [];
+        if (ctx.session && typeof ctx.session.context === 'function') {
+          try {
+            const context = await ctx.session.context({ sessionID: sessionId });
+            messages = Array.isArray(context?.data)
+              ? context.data
+              : Array.isArray(context?.messages)
+                ? context.messages
+                : Array.isArray(context)
+                  ? context
+                  : [];
+          } catch (error) {
+            console.error('[wintask] 读取会话上下文失败', error);
+          }
+        }
+
+        let sessionTitle = state?.sessionTitle;
+        if (!sessionTitle && ctx.session && typeof ctx.session.get === 'function') {
+          try {
+            const detail = await ctx.session.get({ sessionID: sessionId });
+            const info = detail && typeof detail === 'object' && detail.data ? detail.data : detail;
+            if (info && typeof info.title === 'string') {
+              sessionTitle = truncateText(info.title, 200) ?? undefined;
+            }
+          } catch {
+            // 读取不到会话标题不影响总结，继续使用回复内容。
+          }
+        }
+
+        const material = collectTurnMaterial(messages);
+        let summary = null;
+        if (ctx.session && typeof ctx.session.generate === 'function') {
+          try {
+            const generated = await ctx.session.generate({
+              sessionID: sessionId,
+              prompt: buildSummaryPrompt({ sessionTitle, ...material }),
+            });
+            summary = parseSummaryJson(extractGeneratedText(generated));
+          } catch (error) {
+            console.error('[wintask] 模型生成会话总结失败，使用摘录兜底', error);
+          }
+        }
+        if (!summary) {
+          summary = buildFallbackSummary(material, sessionTitle, state?.title ?? DEFAULT_TITLE);
+        }
+
+        const title =
+          truncateText(summary.title, 60) ??
+          truncateText(sessionTitle, 60) ??
+          state?.title ??
+          DEFAULT_TITLE;
+        const achieved =
+          truncateText(summary.achieved, 800) ?? truncateText(material.finalText, 300) ?? '已完成';
+        const how = truncateText(summary.how, 800) ?? '未记录实现细节';
+        const description =
+          truncateText(`实现：${achieved}\n方式：${how}`, 2000) ?? `实现：${achieved}`;
+
+        const result = await call(
+          'POST',
+          `/api/bridge/opencode/sessions/${encodeSession(sessionId)}/summary`,
+          { title, description, summary: description },
+        );
+        if (!result.ok) {
+          throw new Error(`写入 WinTask 总结失败：${result.error}`);
+        }
+        if (state) {
+          state.title = title;
+        }
+        return result.data;
+      }
+
+      if (ctx.command && typeof ctx.command.transform === 'function') {
+        try {
+          await ctx.command.transform((editor) => {
+            editor.add({
+              name: 'wintask-summary',
+              description:
+                '用模型总结当前 OpenCode 会话的成果并写回 WinTask 任务（仅手动执行时调用模型）',
+              execute: async ({ sessionID }) => {
+                if (!sessionID) {
+                  return;
+                }
+                await summarizeSession(sessionID);
+              },
+            });
+          });
+        } catch (error) {
+          console.error('[wintask] 注册总结命令失败', error);
+        }
+      }
+
+      // 5) 事件订阅：把 OpenCode 会话执行同步为 WinTask 任务与执行记录。
       const controller = new AbortController();
       const eventTypes = [
         'session.execution.started',
@@ -442,7 +718,7 @@ export function createWintaskPlugin(deps = {}) {
         'permission.asked',
       ];
 
-      async function endRun(sessionId, state, status, summary) {
+      async function endRun(sessionId, state, status, summary, title) {
         const runId = state.runId ?? makeRunId();
         state.runId = undefined;
         state.lastDetailAt = undefined;
@@ -450,6 +726,7 @@ export function createWintaskPlugin(deps = {}) {
           runId,
           status,
           summary: summary ?? undefined,
+          title: title ?? undefined,
         });
       }
 
@@ -469,22 +746,23 @@ export function createWintaskPlugin(deps = {}) {
           if (!state) {
             return;
           }
-          const title = toTaskTitle(data.title, state.title ?? DEFAULT_TITLE);
-          state.title = title;
-          await call('PUT', `/api/bridge/opencode/sessions/${encodeSession(sessionId)}`, { title });
+          // 仅记录会话自动标题供手动总结参考，不写入 WinTask（避免把原始指令写进任务标题）。
+          const sessionTitle = truncateText(data.title, 200);
+          if (sessionTitle) {
+            state.sessionTitle = sessionTitle;
+          }
           return;
         }
 
         if (type === 'session.inbox.enqueued') {
           const item = data.item;
-          const text = item && item.type === 'user' ? item.payload?.text : undefined;
-          if (typeof text === 'string') {
-            const title = toTaskTitle(text);
-            pendingTitles.set(sessionId, title);
+          if (item && item.type === 'user') {
             const state = sessionState(sessionId);
-            state.title = title;
+            state.project = projectNameFrom(event, ctx) || state.project;
             // 会话空闲时排队的提示词显示为待办；正在执行时不降级当前任务状态。
             if (!state.runId) {
+              const title = neutralTitle(state.project, 'OpenCode 排队中');
+              state.title = title;
               await call('PUT', `/api/bridge/opencode/sessions/${encodeSession(sessionId)}`, {
                 title,
                 status: 'Todo',
@@ -497,8 +775,9 @@ export function createWintaskPlugin(deps = {}) {
 
         if (type === 'session.execution.started') {
           const state = sessionState(sessionId);
-          const title = pendingTitles.get(sessionId) ?? state.title;
-          pendingTitles.delete(sessionId);
+          state.project = projectNameFrom(event, ctx) || state.project;
+          const title = neutralTitle(state.project, 'OpenCode 执行中');
+          state.title = title;
           // 用事件 id 作为执行标识：同一事件广播给多个 location 插件实例时得到相同 runId，
           // 桥接端按 external_run_id 幂等合并，不会重复记录执行。
           const runId =
@@ -507,7 +786,7 @@ export function createWintaskPlugin(deps = {}) {
           state.lastDetailAt = now();
           await call('POST', `/api/bridge/opencode/sessions/${encodeSession(sessionId)}/runs/start`, {
             runId,
-            title: title ?? undefined,
+            title,
             detail: 'OpenCode 执行中',
           });
           return;
@@ -518,7 +797,11 @@ export function createWintaskPlugin(deps = {}) {
           if (!state) {
             return;
           }
-          await endRun(sessionId, state, 'succeeded', null);
+          state.project = state.project || projectNameFrom(event, ctx);
+          const title = neutralTitle(state.project, 'OpenCode 任务');
+          state.title = title;
+          // 不自动调用模型总结；仅在有用户手动触发 /wintask-summary 时生成成果总结。
+          await endRun(sessionId, state, 'succeeded', null, title);
           return;
         }
 
@@ -532,7 +815,10 @@ export function createWintaskPlugin(deps = {}) {
             typeof error.message === 'string' ? error.message : error.type,
             2000,
           );
-          await endRun(sessionId, state, 'failed', summary);
+          state.project = state.project || projectNameFrom(event, ctx);
+          const title = neutralTitle(state.project, 'OpenCode 任务（失败）');
+          state.title = title;
+          await endRun(sessionId, state, 'failed', summary, title);
           return;
         }
 
@@ -541,7 +827,10 @@ export function createWintaskPlugin(deps = {}) {
           if (!state) {
             return;
           }
-          await endRun(sessionId, state, 'interrupted', truncateText(data.reason, 2000));
+          state.project = state.project || projectNameFrom(event, ctx);
+          const title = neutralTitle(state.project, 'OpenCode 任务（中断）');
+          state.title = title;
+          await endRun(sessionId, state, 'interrupted', truncateText(data.reason, 2000), title);
           return;
         }
 
@@ -560,7 +849,9 @@ export function createWintaskPlugin(deps = {}) {
           const state = sessions.get(sessionId);
           if (state?.runId) {
             // 未收到结束事件时兜底收尾，避免任务一直停留在进行中。
-            await endRun(sessionId, state, 'interrupted', '会话空闲（未收到结束事件）');
+            const title = neutralTitle(state.project, 'OpenCode 任务（中断）');
+            state.title = title;
+            await endRun(sessionId, state, 'interrupted', '会话空闲（未收到结束事件）', title);
           }
         }
       }
