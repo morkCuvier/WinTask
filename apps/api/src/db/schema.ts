@@ -22,6 +22,8 @@ export const tasks = sqliteTable(
     source: text('source').notNull().default('manual'),
     // OpenCode 会话标识；仅 source='opencode' 时有值。同一会话可关联多条任务（最早一条为主任务）。
     externalId: text('external_id'),
+    // OpenCode 项目名（目录 basename）；手动任务为 NULL。用于标题展示与项目筛选。
+    project: text('project'),
     // 进行中任务的实时状态说明（例如 OpenCode 当前工具/等待确认）。
     activeDetail: text('active_detail'),
   },
@@ -30,6 +32,7 @@ export const tasks = sqliteTable(
     index('ix_tasks_start_date').on(t.startDate),
     index('ix_tasks_due_date').on(t.dueDate),
     index('ix_tasks_source_external_id').on(t.source, t.externalId),
+    index('ix_tasks_project').on(t.project),
     check('ck_tasks_title_not_blank', sql`trim(${t.title}) <> ''`),
     check('ck_tasks_title_length', sql`length(${t.title}) <= 200`),
     check(
@@ -41,6 +44,7 @@ export const tasks = sqliteTable(
     check('ck_tasks_previous_status_only_done', sql`${t.status} = 'Done' or ${t.previousStatus} is null`),
     check('ck_tasks_priority', sql`${t.priority} in ('Low','Medium','High')`),
     check('ck_tasks_source', sql`${t.source} in ('manual','opencode')`),
+    check('ck_tasks_project_length', sql`${t.project} is null or length(${t.project}) <= 100`),
     check('ck_tasks_active_detail_length', sql`${t.activeDetail} is null or length(${t.activeDetail}) <= 500`),
   ],
 );

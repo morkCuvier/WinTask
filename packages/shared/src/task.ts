@@ -78,6 +78,8 @@ export const taskDtoSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   source: taskSourceSchema,
+  // OpenCode 项目名（目录 basename），用于标题展示与项目筛选；手动任务为 null。
+  project: z.string().nullable(),
   activeDetail: z.string().nullable(),
 });
 export type TaskDto = z.infer<typeof taskDtoSchema>;
@@ -133,6 +135,8 @@ export const taskListQuerySchema = z.object({
     z.array(taskStatusSchema).optional(),
   ),
   q: z.string().trim().max(100, '搜索关键词不能超过 100 字').optional(),
+  // 项目筛选：具体项目名精确匹配；none 表示无项目（手动任务）；不传表示全部。
+  project: z.string().trim().max(100, '项目名不能超过 100 字').optional(),
   page: z.coerce.number().int().min(1, '分页参数不合法').default(1),
   pageSize: z.coerce.number().int().min(1, '分页参数不合法').max(100, '分页参数不合法').default(20),
 });
@@ -145,6 +149,12 @@ export const taskListResponseSchema = z.object({
   pageSize: z.number().int().min(1).max(100),
 });
 export type TaskListResponse = z.infer<typeof taskListResponseSchema>;
+
+/** GET /api/tasks/projects：任务中出现过的项目名（去重升序）。 */
+export const taskProjectListResponseSchema = z.object({
+  items: z.array(z.string()),
+});
+export type TaskProjectListResponse = z.infer<typeof taskProjectListResponseSchema>;
 
 export const healthResponseSchema = z.object({
   service: z.literal('wintask-api'),

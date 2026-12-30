@@ -14,6 +14,7 @@ import { db } from '../db/client.js';
 import { taskWorklogs, tasks } from '../db/schema.js';
 import { HttpError } from '../errors.js';
 import { toTaskDto, toTaskWorklogDto } from '../mappers.js';
+import { composeTaskTitle } from '../titles.js';
 import { encodeStringArray, worklogDescription } from '../worklogs.js';
 
 const taskParamsSchema = z.object({
@@ -243,7 +244,7 @@ export async function worklogRoutes(app: FastifyInstance) {
           const newTask = tx
             .insert(tasks)
             .values({
-              title: worklog.title,
+              title: composeTaskTitle(task.project, worklog.title),
               description: worklogDescription(worklog.achieved, worklog.how),
               status: task.status,
               previousStatus: null,
@@ -252,6 +253,7 @@ export async function worklogRoutes(app: FastifyInstance) {
               dueDate: null,
               source: task.source,
               externalId: task.externalId,
+              project: task.project,
               activeDetail: null,
               createdAt: now,
               updatedAt: now,

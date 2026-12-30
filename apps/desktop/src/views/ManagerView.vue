@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, useTemplateRef } from 'vue';
+import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue';
 import type { InputInstance } from 'element-plus';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import type { TaskDto } from '@wintask/shared';
 import ConfirmDialog from '../components/ConfirmDialog.vue';
 import ErrorBar from '../components/ErrorBar.vue';
@@ -35,6 +35,106 @@ const runsTaskCurrent = computed(() => {
 const selectedTask = computed(
   () => store.tasks.find((task) => task.id === selectedTaskId.value) ?? null,
 );
+
+// 批量删除选择：自己维护选中编号集合，避免表格轮询替换数据时丢失选择。
+const selectedIds = ref<Set<number>>(new Set());
+const batchDeleting = ref(false);
+const selectedCount = computed(() => selectedIds.value.size);
+const allSelected = computed(
+  () => store.tasks.length > 0 && store.tasks.every((task) => selectedIds.value.has(task.id)),
+);
+const someSelected = computed(() => selectedIds.value.size > 0 && !allSelected.value);
+
+function clearSelection(): void {
+  if (selectedIds.value.size > 0) {
+    selectedIds.value = new Set();
+  }
+}
+
+function toggleSelect(row: unknown): void {
+  const id = (row as TaskDto).id;
+  const next = new Set(selectedIds.value);
+  if (next.has(id)) {
+    next.delete(id);
+  } else {
+    next.add(id);
+  }
+  selectedIds.value = next;
+}
+
+function toggleSelectAll(): void {
+  if (allSelected.value) {
+    clearSelection();
+  } else {
+    selectedIds.value = new Set(store.tasks.map((task) => task.id));
+  }
+}
+
+// 筛选/搜索/分页变化时清空选择，避免误删不在当前视图的任务。
+watch(
+  () => [store.statusFilter, store.projectFilter, store.appliedSearch, store.page].join('|'),
+  () => clearSelection(),
+);
+
+// 轮询刷新或别处删除后，只保留仍在当前列表中的选择。
+watch(
+  () => store.tasks,
+  (tasks) => {
+    if (selectedIds.value.size === 0) {
+      return;
+    }
+    const ids = new Set(tasks.map((task) => task.id));
+    const kept = [...selectedIds.value].filter((id) => ids.has(id));
+    if (kept.length !== selectedIds.value.size) {
+      selectedIds.value = new Set(kept);
+    }
+  },
+);
+
+/** 批量删除选中的任务：确认后逐条删除，失败的任务保留选中方便重试。 */
+async function batchDelete(): Promise<void> {
+  const ids = [...selectedIds.value];
+  if (ids.length === 0 || batchDeleting.value) {
+    return;
+  }
+  try {
+    await ElMessageBox.confirm(
+      `确定删除选中的 ${ids.length} 个任务？删除后无法恢复。`,
+      '批量删除',
+      {
+        type: 'warning',
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+      },
+    );
+  } catch {
+    return;
+  }
+  batchDeleting.value = true;
+  try {
+    const result = await store.batchRemoveTasks(ids);
+    selectedIds.value = new Set(result.failedIds);
+    if (result.failedIds.length > 0) {
+      ElMessage.warning(`已删除 ${result.deleted} 个任务，${result.failedIds.length} 个删除失败`);
+    } else {
+      ElMessage.success(`已删除 ${result.deleted} 个任务`);
+    }
+  } finally {
+    batchDeleting.value = false;
+  }
+}
+
+function onProjectFilterChange(value: unknown): void {
+  if (typeof value === 'string') {
+    void store.setProjectFilter(value);
+  }
+}
+
+// 已完成任务行使用浅灰绿底色 + 绿色完成标记，不使用删除线。
+function rowClassName({ row }: { row: TaskDto }): string {
+  return row.status === 'Done' ? 'task-row--done' : '';
+}
 const hasFilters = computed(
   () => store.statusFilter !== 'all' || store.appliedSearch.length > 0,
 );
@@ -224,6 +324,22 @@ onUnmounted(() => {
           <el-option label="已完成" value="Done" />
         </el-select>
 
+        <el-select
+          class="project-select"
+          :model-value="store.projectFilter"
+          aria-label="项目筛选"
+          @change="onProjectFilterChange"
+        >
+          <el-option label="全部项目" value="all" />
+          <el-option
+            v-for="project in store.projects"
+            :key="project"
+            :label="project"
+            :value="project"
+          />
+          <el-option label="无项目（手动任务）" value="none" />
+        </el-select>
+
         <el-input
           ref="searchInputRef"
           v-model="store.searchInput"
@@ -234,7 +350,19 @@ onUnmounted(() => {
           @keyup.enter="onSearchEnter"
         />
 
-        <el-button class="refresh-btn" @click="store.refresh()">↻ 刷新</el-button>
+        <div class="toolbar-actions">
+          <el-button
+            type="danger"
+            plain
+            class="batch-delete-btn"
+            :loading="batchDeleting"
+            :disabled="selectedCount === 0 || batchDeleting"
+            @click="batchDelete"
+          >
+            批量删除{{ selectedCount > 0 ? `（${selectedCount}）` : '' }}
+          </el-button>
+          <el-button class="refresh-btn" @click="store.refresh()">↻ 刷新</el-button>
+        </div>
       </section>
 
       <ErrorBar
@@ -255,9 +383,31 @@ onUnmounted(() => {
             height="100%"
             class="task-table"
             highlight-current-row
+            :row-class-name="rowClassName"
             @row-click="onRowClick"
             @row-dblclick="openEdit"
           >
+            <el-table-column width="50" align="center">
+              <template #header>
+                <el-checkbox
+                  :model-value="allSelected"
+                  :indeterminate="someSelected"
+                  :disabled="store.tasks.length === 0"
+                  aria-label="全选当前页任务"
+                  @change="toggleSelectAll"
+                />
+              </template>
+              <template #default="{ row }">
+                <div class="select-cell" @click.stop>
+                  <el-checkbox
+                    :model-value="selectedIds.has(row.id)"
+                    :aria-label="`选择任务：${row.title}`"
+                    @change="toggleSelect(row)"
+                  />
+                </div>
+              </template>
+            </el-table-column>
+
             <el-table-column width="60" label="完成" align="center">
               <template #default="{ row }">
                 <div class="check-cell" @click.stop>
@@ -270,14 +420,21 @@ onUnmounted(() => {
               </template>
             </el-table-column>
 
-            <el-table-column prop="title" label="标题" min-width="240">
+            <el-table-column prop="title" label="标题" min-width="280">
               <template #default="{ row }">
                 <span
                   class="task-title"
                   :class="{ 'task-title--done': row.status === 'Done' }"
                   :title="row.title"
                 >
-                  {{ row.title }}
+                  <span
+                    v-if="row.status === 'Done'"
+                    class="task-done-mark"
+                    aria-hidden="true"
+                  >
+                    ✓
+                  </span>
+                  <span class="task-title-text">{{ row.title }}</span>
                 </span>
                 <div v-if="row.source === 'opencode' || row.activeDetail" class="task-sub-line">
                   <span v-if="row.source === 'opencode'" class="source-badge">OpenCode</span>
@@ -430,21 +587,29 @@ onUnmounted(() => {
 
 .manager-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
 }
 
 .filter-select {
-  width: 150px;
+  width: 140px;
+}
+
+.project-select {
+  width: 170px;
 }
 
 .search-input {
-  width: 320px;
+  width: 300px;
   max-width: 42vw;
 }
 
-.refresh-btn {
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin-left: auto;
 }
 
@@ -474,17 +639,58 @@ onUnmounted(() => {
 }
 
 .task-title {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   overflow: hidden;
   color: var(--color-text);
   font-size: 13px;
+}
+
+.task-title-text {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+/* 已完成任务：不使用删除线，标题保持正常深色，由绿色 ✓ 与浅灰绿行底标识。 */
 .task-title--done {
-  color: #94a3b8;
-  text-decoration: line-through;
+  color: var(--color-text);
+}
+
+.task-done-mark {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.select-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+:deep(.el-table__body tr.task-row--done > td.el-table__cell) {
+  background: #f3faf5;
+}
+
+:deep(.el-table__body tr.task-row--done:hover > td.el-table__cell) {
+  background: #eaf7ee;
+}
+
+:deep(.el-table__body tr.task-row--done.current-row > td.el-table__cell) {
+  background: #e6f5ea;
 }
 
 .task-sub-line {

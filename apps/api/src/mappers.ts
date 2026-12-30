@@ -24,6 +24,7 @@ export function toTaskDto(row: TaskRow): TaskDto {
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     source: row.source as TaskSource,
+    project: row.project ?? null,
     activeDetail: row.activeDetail,
   };
 }

@@ -51,6 +51,7 @@ describe('tasks API', () => {
       priority: 'Medium',
       startDate: toLocalDateString(),
       dueDate: null,
+      project: null,
     });
     expect(new Date(body.createdAt).toISOString()).toBe(body.createdAt);
     expect(new Date(body.updatedAt).toISOString()).toBe(body.updatedAt);
@@ -114,6 +115,59 @@ describe('tasks API', () => {
     });
     expect(omitted.statusCode).toBe(200);
     expect(omitted.json().startDate).toBeNull();
+  });
+
+  it('filters tasks by project and lists distinct project names', async () => {
+    const manual = (await createTask({ title: '手动任务' })).json();
+    const winTask1 = (await createTask({ title: 'WinTask 任务一', status: 'InProgress' })).json();
+    const winTask2 = (await createTask({ title: 'WinTask 任务二', status: 'Done' })).json();
+    const train = (await createTask({ title: 'Train 任务' })).json();
+    db.run(
+      sql`UPDATE tasks SET source = 'opencode', external_id = 'ses_w1', project = 'WinTask' WHERE id = ${winTask1.id}`,
+    );
+    db.run(
+      sql`UPDATE tasks SET source = 'opencode', external_id = 'ses_w2', project = 'WinTask' WHERE id = ${winTask2.id}`,
+    );
+    db.run(
+      sql`UPDATE tasks SET source = 'opencode', external_id = 'ses_t1', project = 'TrainPGSQLTanant' WHERE id = ${train.id}`,
+    );
+
+    const projects = await app.inject({ method: 'GET', url: '/api/tasks/projects' });
+    expect(projects.statusCode).toBe(200);
+    expect(projects.json()).toEqual({ items: ['TrainPGSQLTanant', 'WinTask'] });
+
+    const byProject = await app.inject({
+      method: 'GET',
+      url: `/api/tasks?project=${encodeURIComponent('WinTask')}`,
+    });
+    expect(byProject.statusCode).toBe(200);
+    expect(byProject.json().total).toBe(2);
+    expect(byProject.json().items.map((task: { title: string }) => task.title).sort()).toEqual([
+      'WinTask 任务一',
+      'WinTask 任务二',
+    ]);
+
+    const none = await app.inject({ method: 'GET', url: '/api/tasks?project=none' });
+    expect(none.statusCode).toBe(200);
+    expect(none.json().total).toBe(1);
+    expect(none.json().items[0].id).toBe(manual.id);
+
+    const combined = await app.inject({
+      method: 'GET',
+      url: `/api/tasks?project=WinTask&status=InProgress&q=${encodeURIComponent('任务一')}`,
+    });
+    expect(combined.statusCode).toBe(200);
+    expect(combined.json().items.map((task: { id: number }) => task.id)).toEqual([winTask1.id]);
+
+    const noFilter = await app.inject({ method: 'GET', url: '/api/tasks' });
+    expect(noFilter.json().total).toBe(4);
+
+    const tooLong = await app.inject({
+      method: 'GET',
+      url: `/api/tasks?project=${'a'.repeat(101)}`,
+    });
+    expect(tooLong.statusCode).toBe(400);
+    expect(tooLong.json().errors.project).toBeTruthy();
   });
 
   it('keeps previousStatus read-only even when the client sends it', async () => {

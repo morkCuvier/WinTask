@@ -1,0 +1,446 @@
+{
+  "version": "6",
+  "dialect": "sqlite",
+  "id": "47e79603-007b-4cc9-ac9e-fec415ead2f7",
+  "prevId": "680656cf-072e-4471-a9ae-124d041832c5",
+  "tables": {
+    "task_runs": {
+      "name": "task_runs",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "task_id": {
+          "name": "task_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "session_id": {
+          "name": "session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "external_run_id": {
+          "name": "external_run_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "summary": {
+          "name": "summary",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(cast(unixepoch('subsec') * 1000 as integer))"
+        },
+        "ended_at": {
+          "name": "ended_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "task_runs_external_run_id_unique": {
+          "name": "task_runs_external_run_id_unique",
+          "columns": [
+            "external_run_id"
+          ],
+          "isUnique": true
+        },
+        "ix_task_runs_task_id": {
+          "name": "ix_task_runs_task_id",
+          "columns": [
+            "task_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "task_runs_task_id_tasks_id_fk": {
+          "name": "task_runs_task_id_tasks_id_fk",
+          "tableFrom": "task_runs",
+          "tableTo": "tasks",
+          "columnsFrom": [
+            "task_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "ck_task_runs_status": {
+          "name": "ck_task_runs_status",
+          "value": "\"task_runs\".\"status\" in ('running','succeeded','failed','interrupted')"
+        },
+        "ck_task_runs_summary_length": {
+          "name": "ck_task_runs_summary_length",
+          "value": "\"task_runs\".\"summary\" is null or length(\"task_runs\".\"summary\") <= 2000"
+        }
+      }
+    },
+    "task_worklogs": {
+      "name": "task_worklogs",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "task_id": {
+          "name": "task_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "achieved": {
+          "name": "achieved",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "how": {
+          "name": "how",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "''"
+        },
+        "files_json": {
+          "name": "files_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'[]'"
+        },
+        "tools_json": {
+          "name": "tools_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'[]'"
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'manual'"
+        },
+        "session_id": {
+          "name": "session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(cast(unixepoch('subsec') * 1000 as integer))"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(cast(unixepoch('subsec') * 1000 as integer))"
+        }
+      },
+      "indexes": {
+        "ix_task_worklogs_task_id": {
+          "name": "ix_task_worklogs_task_id",
+          "columns": [
+            "task_id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "task_worklogs_task_id_tasks_id_fk": {
+          "name": "task_worklogs_task_id_tasks_id_fk",
+          "tableFrom": "task_worklogs",
+          "tableTo": "tasks",
+          "columnsFrom": [
+            "task_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "ck_task_worklogs_source": {
+          "name": "ck_task_worklogs_source",
+          "value": "\"task_worklogs\".\"source\" in ('opencode-summary','manual','mcp','opencode-tool')"
+        },
+        "ck_task_worklogs_title_length": {
+          "name": "ck_task_worklogs_title_length",
+          "value": "length(\"task_worklogs\".\"title\") <= 200"
+        },
+        "ck_task_worklogs_achieved_length": {
+          "name": "ck_task_worklogs_achieved_length",
+          "value": "length(\"task_worklogs\".\"achieved\") <= 2000"
+        },
+        "ck_task_worklogs_how_length": {
+          "name": "ck_task_worklogs_how_length",
+          "value": "length(\"task_worklogs\".\"how\") <= 2000"
+        }
+      }
+    },
+    "tasks": {
+      "name": "tasks",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'Todo'"
+        },
+        "previous_status": {
+          "name": "previous_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "priority": {
+          "name": "priority",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'Medium'"
+        },
+        "start_date": {
+          "name": "start_date",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "due_date": {
+          "name": "due_date",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(cast(unixepoch('subsec') * 1000 as integer))"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "(cast(unixepoch('subsec') * 1000 as integer))"
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'manual'"
+        },
+        "external_id": {
+          "name": "external_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "project": {
+          "name": "project",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "active_detail": {
+          "name": "active_detail",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "ix_tasks_status": {
+          "name": "ix_tasks_status",
+          "columns": [
+            "status"
+          ],
+          "isUnique": false
+        },
+        "ix_tasks_start_date": {
+          "name": "ix_tasks_start_date",
+          "columns": [
+            "start_date"
+          ],
+          "isUnique": false
+        },
+        "ix_tasks_due_date": {
+          "name": "ix_tasks_due_date",
+          "columns": [
+            "due_date"
+          ],
+          "isUnique": false
+        },
+        "ix_tasks_source_external_id": {
+          "name": "ix_tasks_source_external_id",
+          "columns": [
+            "source",
+            "external_id"
+          ],
+          "isUnique": false
+        },
+        "ix_tasks_project": {
+          "name": "ix_tasks_project",
+          "columns": [
+            "project"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "ck_tasks_title_not_blank": {
+          "name": "ck_tasks_title_not_blank",
+          "value": "trim(\"tasks\".\"title\") <> ''"
+        },
+        "ck_tasks_title_length": {
+          "name": "ck_tasks_title_length",
+          "value": "length(\"tasks\".\"title\") <= 200"
+        },
+        "ck_tasks_description_length": {
+          "name": "ck_tasks_description_length",
+          "value": "\"tasks\".\"description\" is null or length(\"tasks\".\"description\") <= 2000"
+        },
+        "ck_tasks_status": {
+          "name": "ck_tasks_status",
+          "value": "\"tasks\".\"status\" in ('Todo','InProgress','Done')"
+        },
+        "ck_tasks_previous_status": {
+          "name": "ck_tasks_previous_status",
+          "value": "\"tasks\".\"previous_status\" in ('Todo','InProgress')"
+        },
+        "ck_tasks_previous_status_only_done": {
+          "name": "ck_tasks_previous_status_only_done",
+          "value": "\"tasks\".\"status\" = 'Done' or \"tasks\".\"previous_status\" is null"
+        },
+        "ck_tasks_priority": {
+          "name": "ck_tasks_priority",
+          "value": "\"tasks\".\"priority\" in ('Low','Medium','High')"
+        },
+        "ck_tasks_source": {
+          "name": "ck_tasks_source",
+          "value": "\"tasks\".\"source\" in ('manual','opencode')"
+        },
+        "ck_tasks_project_length": {
+          "name": "ck_tasks_project_length",
+          "value": "\"tasks\".\"project\" is null or length(\"tasks\".\"project\") <= 100"
+        },
+        "ck_tasks_active_detail_length": {
+          "name": "ck_tasks_active_detail_length",
+          "value": "\"tasks\".\"active_detail\" is null or length(\"tasks\".\"active_detail\") <= 500"
+        }
+      }
+    }
+  },
+  "views": {},
+  "enums": {},
+  "_meta": {
+    "schemas": {},
+    "tables": {},
+    "columns": {}
+  },
+  "internal": {
+    "indexes": {}
+  }
+}

@@ -164,7 +164,7 @@ describe('task worklogs API', () => {
       method: 'PUT',
       url: '/api/bridge/opencode/sessions/ses_split',
       headers: AUTH,
-      payload: { title: 'OpenCode 任务 · 项目', status: 'Done' },
+      payload: { title: '项目 · OpenCode 任务', status: 'Done', project: '项目' },
     });
     expect(sessionTask.statusCode).toBe(200);
     const taskId = sessionTask.json().id as number;
@@ -199,7 +199,7 @@ describe('task worklogs API', () => {
     expect(split.headers.location).toBe(`/api/tasks/${newTaskId}`);
     expect(split.json()).toMatchObject({
       id: newTaskId,
-      title: '记录二',
+      title: '项目 · 记录二',
       description: '实现：完成第二项\n方式：方式二',
       status: 'Done',
       previousStatus: null,
@@ -207,15 +207,16 @@ describe('task worklogs API', () => {
       startDate: toLocalDateString(),
       dueDate: null,
       source: 'opencode',
+      project: '项目',
       activeDetail: null,
     });
     const newRow = db
-      .select({ externalId: tasks.externalId })
+      .select({ externalId: tasks.externalId, project: tasks.project })
       .from(tasks)
       .where(eq(tasks.id, newTaskId))
       .limit(1)
       .get();
-    expect(newRow?.externalId).toBe('ses_split');
+    expect(newRow).toEqual({ externalId: 'ses_split', project: '项目' });
 
     const oldTask = await app.inject({ method: 'GET', url: `/api/tasks/${taskId}` });
     expect(oldTask.json().description).toBe('实现：完成第一项\n方式：方式一');
@@ -253,14 +254,15 @@ describe('task worklogs API', () => {
       status: 'Todo',
       priority: 'High',
       source: 'manual',
+      project: null,
     });
     const manualNewRow = db
-      .select({ externalId: tasks.externalId })
+      .select({ externalId: tasks.externalId, project: tasks.project })
       .from(tasks)
       .where(eq(tasks.id, manualSplit.json().id as number))
       .limit(1)
       .get();
-    expect(manualNewRow?.externalId).toBeNull();
+    expect(manualNewRow).toEqual({ externalId: null, project: null });
 
     const missingWorklog = await app.inject({
       method: 'POST',

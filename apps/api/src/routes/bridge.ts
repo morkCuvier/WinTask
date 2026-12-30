@@ -22,6 +22,7 @@ import {
 import { HttpError, problemDetailsBody } from '../errors.js';
 import { toTaskDto, toTaskRunDto, toTaskWorklogDto } from '../mappers.js';
 import { nextPreviousStatus } from '../taskStatus.js';
+import { composeTaskTitle } from '../titles.js';
 import { encodeStringArray, worklogDescription } from '../worklogs.js';
 
 const sessionParamsSchema = z.object({ sessionId: z.string().min(1).max(200) });
@@ -32,12 +33,14 @@ const sessionUpdateBodySchema = z.object({
   description: z.string().trim().max(2000).nullable().optional(),
   status: taskStatusSchema.optional(),
   activeDetail: z.string().trim().max(500).nullable().optional(),
+  project: z.string().trim().max(100).nullable().optional(),
 });
 
 const runStartBodySchema = z.object({
   runId: z.string().min(1).max(100),
   title: z.string().trim().min(1).max(200).optional(),
   detail: z.string().trim().max(500).optional(),
+  project: z.string().trim().max(100).nullable().optional(),
 });
 
 const runEndBodySchema = z.object({
@@ -47,6 +50,7 @@ const runEndBodySchema = z.object({
   detail: z.string().trim().max(500).nullable().optional(),
   title: z.string().trim().min(1).max(200).optional(),
   description: z.string().trim().max(2000).nullable().optional(),
+  project: z.string().trim().max(100).nullable().optional(),
 });
 
 const summaryItemSchema = z.object({
@@ -60,6 +64,8 @@ const summaryItemSchema = z.object({
 const sessionSummaryBodySchema = z
   .object({
     taskId: z.number().int().positive().optional(),
+    // 项目名：用于给拆出的关联任务拼标题前缀；老任务缺 project 时也借此补写。
+    project: z.string().trim().max(100).optional(),
     items: z.array(summaryItemSchema).min(1).max(20).optional(),
     title: z.string().trim().min(1).max(200).optional(),
     achieved: z.string().trim().min(1).max(2000).optional(),
@@ -169,6 +175,7 @@ function upsertOpenCodeSession(sessionId: string, input: z.infer<typeof sessionU
             dueDate: null,
             source: OPENCODE_SOURCE,
             externalId: sessionId,
+            project: cleanText(input.project),
             activeDetail: cleanText(input.activeDetail),
             createdAt: now,
             updatedAt: now,
@@ -190,6 +197,13 @@ function upsertOpenCodeSession(sessionId: string, input: z.infer<typeof sessionU
       }
       if (input.activeDetail !== undefined) {
         updates.activeDetail = cleanText(input.activeDetail);
+      }
+      if (input.project !== undefined) {
+        const project = cleanText(input.project);
+        // 空项目不覆盖已有项目名（避免插件缺少 location 时把项目清掉）。
+        if (project) {
+          updates.project = project;
+        }
       }
       if (input.status !== undefined && input.status !== existing.status) {
         updates.status = input.status;
@@ -266,6 +280,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
       return db.transaction(
         (tx) => {
           const now = new Date();
+          const project = cleanText(body.project);
           let task = tx
             .select()
             .from(tasks)
@@ -284,6 +299,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
                 startDate: toLocalDateString(now),
                 source: OPENCODE_SOURCE,
                 externalId: sessionId,
+                project,
                 activeDetail: cleanText(body.detail) ?? 'OpenCode 执行中',
                 createdAt: now,
                 updatedAt: now,
@@ -307,6 +323,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
                     'InProgress',
                   ),
                   activeDetail: cleanText(body.detail) ?? 'OpenCode 执行中',
+                  ...(project ? { project } : {}),
                   updatedAt: now,
                 })
                 .where(eq(tasks.id, task.id))
@@ -368,6 +385,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
       return db.transaction(
         (tx) => {
           const now = new Date();
+          const project = cleanText(body.project);
           let task = tx
             .select()
             .from(tasks)
@@ -386,6 +404,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
                 startDate: toLocalDateString(now),
                 source: OPENCODE_SOURCE,
                 externalId: sessionId,
+                project,
                 createdAt: now,
                 updatedAt: now,
               })
@@ -476,6 +495,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
               ...(body.description !== undefined
                 ? { description: cleanText(body.description) }
                 : {}),
+              ...(project ? { project } : {}),
               updatedAt: now,
             })
             .where(eq(tasks.id, task.id))
@@ -536,6 +556,9 @@ export async function bridgeRoutes(app: FastifyInstance) {
                     files: body.files ?? [],
                   },
                 ];
+          // 项目名优先取请求值；老任务缺 project 时借此补写；拆出的任务标题统一带项目前缀。
+          const effectiveProject =
+            cleanText(body.project) ?? target.project ?? primary.project ?? null;
           const toolsJson = encodeStringArray(body.tools);
           const updatedTasks: TaskRow[] = [];
           const createdWorklogs: TaskWorklogRow[] = [];
@@ -547,11 +570,14 @@ export async function bridgeRoutes(app: FastifyInstance) {
             const description = worklogDescription(item.achieved, item.how);
             let taskRow: TaskRow;
             if (index === 0) {
+              // 第一项写回目标任务：只更新描述/项目，不覆盖任务标题（标题来源为 OpenCode 会话标题）。
               const updated = tx
                 .update(tasks)
                 .set({
-                  title: item.title,
                   description,
+                  ...(effectiveProject && target.project !== effectiveProject
+                    ? { project: effectiveProject }
+                    : {}),
                   updatedAt: now,
                 })
                 .where(eq(tasks.id, target.id))
@@ -562,26 +588,26 @@ export async function bridgeRoutes(app: FastifyInstance) {
               }
               taskRow = updated;
             } else {
-              // 同会话同标题任务复用，避免重复总结反复创建同名任务（每次查库以拿到本轮刚创建/改名的任务）。
-              const existing = tx
+              // 拆出的工作项标题带项目前缀；同会话同标题任务复用，避免重复创建（每次查库拿到本轮新建的任务）。
+              const composedTitle = composeTaskTitle(effectiveProject, item.title);
+              const candidates = tx
                 .select()
                 .from(tasks)
-                .where(
-                  and(
-                    eq(tasks.source, OPENCODE_SOURCE),
-                    eq(tasks.externalId, sessionId),
-                    eq(tasks.title, item.title),
-                  ),
-                )
+                .where(and(eq(tasks.source, OPENCODE_SOURCE), eq(tasks.externalId, sessionId)))
                 .orderBy(asc(tasks.id))
-                .limit(1)
-                .get();
+                .all();
+              const existing = candidates.find(
+                (task) => task.title === composedTitle || task.title === item.title,
+              );
               if (existing) {
                 const updated = tx
                   .update(tasks)
                   .set({
-                    title: item.title,
+                    title: composedTitle,
                     description,
+                    ...(effectiveProject && !existing.project
+                      ? { project: effectiveProject }
+                      : {}),
                     updatedAt: now,
                   })
                   .where(eq(tasks.id, existing.id))
@@ -595,7 +621,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
                 const created = tx
                   .insert(tasks)
                   .values({
-                    title: item.title,
+                    title: composedTitle,
                     description,
                     // 拆出的工作项沿用目标任务状态（会话已完成时通常为 Done）。
                     status: target.status,
@@ -605,6 +631,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
                     dueDate: null,
                     source: OPENCODE_SOURCE,
                     externalId: sessionId,
+                    project: effectiveProject,
                     activeDetail: null,
                     createdAt: now,
                     updatedAt: now,

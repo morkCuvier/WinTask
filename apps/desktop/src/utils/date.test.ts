@@ -23,6 +23,7 @@ function makeTask(overrides: Partial<TaskDto> = {}): TaskDto {
     createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-01T00:00:00.000Z',
     source: 'manual',
+    project: null,
     activeDetail: null,
     ...overrides,
   };

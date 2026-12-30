@@ -7,6 +7,7 @@ import {
   taskDtoSchema,
   taskListQuerySchema,
   taskListResponseSchema,
+  taskProjectListResponseSchema,
   taskRunListResponseSchema,
   updateTaskRequestSchema,
   updateTaskStatusRequestSchema,
@@ -35,11 +36,20 @@ export async function taskRoutes(app: FastifyInstance) {
       },
     },
     async (request) => {
-      const { status, q, page, pageSize } = request.query;
+      const { status, q, project, page, pageSize } = request.query;
       const conditions: SQL[] = [];
 
       if (status && status.length > 0) {
         conditions.push(inArray(tasks.status, status));
+      }
+
+      if (project) {
+        if (project === 'none') {
+          // 无项目：手动任务（project 为 NULL 或空字符串）。
+          conditions.push(sql`(${tasks.project} is null or ${tasks.project} = '')`);
+        } else {
+          conditions.push(eq(tasks.project, project));
+        }
       }
 
       if (q) {
@@ -79,6 +89,28 @@ export async function taskRoutes(app: FastifyInstance) {
         total: countRow?.total ?? 0,
         page,
         pageSize,
+      };
+    },
+  );
+
+  server.get(
+    '/tasks/projects',
+    {
+      schema: {
+        response: { 200: taskProjectListResponseSchema },
+      },
+    },
+    async () => {
+      const rows = db
+        .selectDistinct({ project: tasks.project })
+        .from(tasks)
+        .where(sql`${tasks.project} is not null and trim(${tasks.project}) <> ''`)
+        .orderBy(asc(tasks.project))
+        .all();
+      return {
+        items: rows
+          .map((row) => row.project)
+          .filter((value): value is string => typeof value === 'string' && value.trim().length > 0),
       };
     },
   );

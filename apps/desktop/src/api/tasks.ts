@@ -4,6 +4,7 @@ import type {
   TaskDto,
   TaskListQuery,
   TaskListResponse,
+  TaskProjectListResponse,
   TaskRunListResponse,
   TaskStatus,
   TaskWorklogDto,
@@ -27,6 +28,9 @@ function buildQueryString(params: TaskListQuery): string {
   if (typeof params.q === 'string' && params.q.length > 0) {
     search.append('q', params.q);
   }
+  if (typeof params.project === 'string' && params.project.length > 0) {
+    search.append('project', params.project);
+  }
   if (params.page !== undefined && params.page !== null && params.page !== '') {
     search.append('page', String(params.page));
   }
@@ -44,6 +48,10 @@ export function getTasks(params: TaskListQuery, signal?: AbortSignal): Promise<T
 
 export function getTask(id: number): Promise<TaskDto> {
   return request<TaskDto>(`/api/tasks/${id}`);
+}
+
+export function getTaskProjects(signal?: AbortSignal): Promise<TaskProjectListResponse> {
+  return request<TaskProjectListResponse>('/api/tasks/projects', {}, signal);
 }
 
 export function createTask(req: CreateTaskRequest): Promise<TaskDto> {

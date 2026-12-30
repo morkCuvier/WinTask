@@ -2,7 +2,7 @@ import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import type { TaskDto, TaskStatus } from '@wintask/shared';
 import { invoke } from '@tauri-apps/api/core';
-import { deleteTask, getTasks, updateTaskStatus } from '../api/tasks';
+import { deleteTask, getTasks, getTaskProjects, updateTaskStatus } from '../api/tasks';
 import { getErrorMessage, isAbortError, isNotFoundError, setApiBaseUrl } from '../api/client';
 import { emitTasksChangedTo } from '../composables/useTasksChanged';
 import { useDebounce } from '../composables/useDebounce';
@@ -14,6 +14,9 @@ export const useManagerStore = defineStore('manager', () => {
   const page = ref(1);
   const pageSize = ref(20);
   const statusFilter = ref<ManagerStatusFilter>('all');
+  // 项目筛选：'all' 全部；'none' 无项目（手动任务）；其他值为具体项目名。
+  const projectFilter = ref<string>('all');
+  const projects = ref<string[]>([]);
   const searchInput = ref('');
   const appliedSearch = ref('');
   const isLoading = ref(false);
@@ -44,6 +47,7 @@ export const useManagerStore = defineStore('manager', () => {
           {
             status: statusFilter.value === 'all' ? undefined : [statusFilter.value],
             q: appliedSearch.value || undefined,
+            project: projectFilter.value === 'all' ? undefined : projectFilter.value,
             page: page.value,
             pageSize: pageSize.value,
           },
@@ -71,6 +75,8 @@ export const useManagerStore = defineStore('manager', () => {
         }
         break;
       }
+      // 项目列表随任务变化刷新（独立请求，失败不影响主列表）。
+      await loadProjects(controller.signal);
     } catch (err) {
       if (seq !== requestSeq || isAbortError(err)) {
         return;
@@ -80,6 +86,16 @@ export const useManagerStore = defineStore('manager', () => {
       if (seq === requestSeq) {
         isLoading.value = false;
       }
+    }
+  }
+
+  /** 加载项目筛选项（任务中出现过的项目名，去重升序）。 */
+  async function loadProjects(signal?: AbortSignal): Promise<void> {
+    try {
+      const response = await getTaskProjects(signal);
+      projects.value = response.items;
+    } catch {
+      // 项目列表刷新失败不打断主列表与轮询。
     }
   }
 
@@ -102,6 +118,12 @@ export const useManagerStore = defineStore('manager', () => {
 
   async function setStatusFilter(value: ManagerStatusFilter): Promise<void> {
     statusFilter.value = value;
+    page.value = 1;
+    await load();
+  }
+
+  async function setProjectFilter(value: string): Promise<void> {
+    projectFilter.value = value || 'all';
     page.value = 1;
     await load();
   }
@@ -240,9 +262,58 @@ export const useManagerStore = defineStore('manager', () => {
     }
   }
 
+  /** 批量删除：逐条调用现有删除接口，404 视为已删除；汇总失败编号并刷新/通知挂件。 */
+  async function batchRemoveTasks(
+    ids: number[],
+  ): Promise<{ deleted: number; failedIds: number[] }> {
+    const uniqueIds = [...new Set(ids.filter((id) => Number.isInteger(id) && id > 0))];
+    if (uniqueIds.length === 0) {
+      return { deleted: 0, failedIds: [] };
+    }
+    errorMessage.value = null;
+    let deleted = 0;
+    let lastErrorMessage: string | null = null;
+    const failedIds: number[] = [];
+    for (const id of uniqueIds) {
+      if (pendingIds.has(id)) {
+        failedIds.push(id);
+        continue;
+      }
+      pendingIds.add(id);
+      try {
+        try {
+          await deleteTask(id);
+        } catch (err) {
+          if (!isNotFoundError(err)) {
+            throw err;
+          }
+        }
+        deleted += 1;
+      } catch (err) {
+        failedIds.push(id);
+        if (!isAbortError(err)) {
+          lastErrorMessage = getErrorMessage(err);
+        }
+      } finally {
+        pendingIds.delete(id);
+      }
+    }
+    if (deleted > 0) {
+      await load();
+      await emitTasksChangedTo('widget', 'manager');
+    }
+    if (failedIds.length > 0) {
+      errorMessage.value = `有 ${failedIds.length} 个任务删除失败${
+        lastErrorMessage ? `：${lastErrorMessage}` : ''
+      }`;
+    }
+    return { deleted, failedIds };
+  }
+
   async function afterCreated(): Promise<void> {
     page.value = 1;
     statusFilter.value = 'all';
+    projectFilter.value = 'all';
     searchInput.value = '';
     appliedSearch.value = '';
     await load();
@@ -270,6 +341,8 @@ export const useManagerStore = defineStore('manager', () => {
     page,
     pageSize,
     statusFilter,
+    projectFilter,
+    projects,
     searchInput,
     appliedSearch,
     isLoading,
@@ -281,8 +354,10 @@ export const useManagerStore = defineStore('manager', () => {
     hasPrev,
     hasNext,
     load,
+    loadProjects,
     applySearch,
     setStatusFilter,
+    setProjectFilter,
     goPage,
     refresh,
     retry,
@@ -291,6 +366,7 @@ export const useManagerStore = defineStore('manager', () => {
     handleTasksChanged,
     toggleDone,
     removeTask,
+    batchRemoveTasks,
     afterCreated,
     afterEdited,
     abortPending,

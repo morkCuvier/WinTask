@@ -1,9 +1,9 @@
 ﻿# WinTask
 Windows 桌面任务挂件 + 完整管理窗口（Tauri 2 + Vue 3 + TypeScript + Fastify 5 + Drizzle ORM + SQLite），并可通过 OpenCode 插件展示/管理 OpenCode 执行中的任务。
 
-- 当前进度：**M0~M5 已完成**——后端 7 个公共接口 + 任务工作内容记录 + 同会话多任务 + 起始日期 + 总结请求（40 个测试）、桌面端 Vue 3 双窗口界面（29 个前端单测）、OpenCode V2 桥接插件（13 个单测，自动同步会话执行 + `wintask_*` 任务工具 + 手动 `/wintask-summary` 整会话按工作项总结 + 工作内容记录）、通用 MCP 服务（5 个单测，stdio，任意支持 MCP 的客户端可接入）、Rust/Tauri 完整壳层（11 个 Rust 单测，设置持久化、内置 Node 运行时与 API 自动拉起及 Job Object 回收、自动端口选择、托盘、WorkerW/Progman/SHELLDLL_DefView 挂靠、默认定位与发布配置校验、日志）、NSIS 安装包构建与安装/卸载/发布运行验证均已通过（已在 Windows 11 26H2 完成核心功能与桌面挂靠回归；Explorer 重启、托盘真实点击、多屏/混合 DPI 切换等人工项待现场复核）
+- 当前进度：**M0~M5 已完成**——后端 7 个公共接口 + 任务工作内容记录 + 同会话多任务 + 起始日期 + 项目筛选 + 总结请求（42 个测试）、桌面端 Vue 3 双窗口界面（32 个前端单测，含项目筛选、批量删除、完成态样式）、OpenCode V2 桥接插件（13 个单测，自动同步会话执行 + 项目/会话标题 + `wintask_*` 任务工具 + 手动 `/wintask-summary` 整会话按工作项总结 + 工作内容记录）、通用 MCP 服务（5 个单测，stdio，任意支持 MCP 的客户端可接入）、Rust/Tauri 完整壳层（11 个 Rust 单测，设置持久化、内置 Node 运行时与 API 自动拉起及 Job Object 回收、自动端口选择、托盘、WorkerW/Progman/SHELLDLL_DefView 挂靠、默认定位与发布配置校验、日志）、NSIS 安装包构建与安装/卸载/发布运行验证均已通过（已在 Windows 11 26H2 完成核心功能与桌面挂靠回归；Explorer 重启、托盘真实点击、多屏/混合 DPI 切换等人工项待现场复核）
 - 数据库与运行环境已完成 SQLite 化与零配置改造：目标机不再需要安装 Node.js / PostgreSQL，也无需首次填写配置；数据文件与自动备份保存在用户数据目录
-- OpenCode 集成已落地：OpenCode 会话执行自动同步为 WinTask 任务（待办 / 进行中 / 已完成），任务下记录“工作内容记录”（实现 + 方式 + 文件/工具，支持手动新增/编辑/删除），模型也可通过 `wintask_list_tasks` / `wintask_start_task` / `wintask_complete_task` 操作 WinTask 任务
+- OpenCode 集成已落地：OpenCode 会话执行自动同步为 WinTask 任务（待办 / 进行中 / 已完成），任务标题统一展示为 `项目名 · OpenCode 会话标题` 并带独立项目字段，可在管理窗口按项目筛选、多选后批量删除；任务下记录“工作内容记录”（实现 + 方式 + 文件/工具，支持手动新增/编辑/删除/拆分为新任务），模型也可通过 `wintask_list_tasks` / `wintask_start_task` / `wintask_complete_task` 操作 WinTask 任务
 - 内部设计、验收记录与使用手册仅保留在本地，不随本仓库发布
 
 ## 目录结构
@@ -66,7 +66,7 @@ pnpm install
 pnpm dev:api        # 启动后端（先备份已有库并自动迁移，再监听 http://127.0.0.1:5080；/api/health、/docs）
 pnpm dev:desktop    # 启动桌面端（pnpm tauri dev；M4 完整壳层，会自动探测并拉起本地 API）
 pnpm typecheck      # 全 workspace TypeScript 类型检查（API + 桌面端含测试）
-pnpm test           # 全部测试（API 40 个 + 桌面端 29 个 + OpenCode 插件 13 个 + MCP 服务 5 个，共 87 个）
+pnpm test           # 全部测试（API 42 个 + 桌面端 32 个 + OpenCode 插件 13 个 + MCP 服务 5 个，共 92 个）
 pnpm build          # 构建 API（tsc → apps/api/dist）与桌面端前端（vite → apps/desktop/dist）
 pnpm build:installer   # 打包桌面端并把安装包收集到 release/WinTask_0.1.0_x64-setup.exe
 pnpm collect:installer # 不重新打包，只把已构建的安装包复制到 release/
@@ -106,31 +106,33 @@ pnpm build:installer
 - 卸载：运行安装目录下的 `uninstall.exe`（支持静默 `/S`）。
 - 构建脚本细节：`prepare:api` 使用 `pnpm deploy --prod --offline --config.node-linker=hoisted` 生成无 Junction 的独立 `node_modules`，复制构建机 `node.exe` 到 `resources/api/`，把 `@wintask/shared` 编译为 JS，并用内置 `node.exe` 实际加载一次 `better-sqlite3` 做冒烟校验。
 
-> 说明：`apps/desktop` 已完成 M3 界面与 M4 Rust/Tauri 壳层；`packages/shared` 包含完整任务契约；后端 M1+M2 已完成全部 7 个公共接口并通过 17 个接口测试 + 5 个启动备份测试 + 10 个桥接测试 + 1 个迁移升级测试 + 2 个工作内容记录接口测试 + 4 个 OpenCode 总结请求工具测试 + 1 个请求总结接口测试。Rust 壳层位于 `apps/desktop/src-tauri/src/{settings,api_launcher,commands,tray,desktop_host,logging}.rs`，`cargo test` 当前 11 个单测通过。
+> 说明：`apps/desktop` 已完成 M3 界面与 M4 Rust/Tauri 壳层；`packages/shared` 包含完整任务契约；后端 M1+M2 已完成全部 7 个公共接口并通过 18 个接口测试 + 5 个启动备份测试 + 11 个桥接测试 + 1 个迁移升级测试 + 2 个工作内容记录接口测试 + 4 个 OpenCode 总结请求工具测试 + 1 个请求总结接口测试。Rust 壳层位于 `apps/desktop/src-tauri/src/{settings,api_launcher,commands,tray,desktop_host,logging}.rs`，`cargo test` 当前 11 个单测通过。
 
 ## OpenCode 集成（任务面板 + 任务工具）
 
 - 插件源码在 `packages/opencode-plugin/`（OpenCode V2 `Plugin.define` 风格，纯 ESM 无依赖）；执行 `pnpm --filter @wintask/opencode-plugin sync-plugin` 复制到 `~/.config/opencode/plugins/wintask-bridge/`，OpenCode 重新加载配置后生效。
 - **自动观察**：插件订阅 `session.execution.started/succeeded/failed/interrupted`、`session.tool.called`、`session.idle`、`session.renamed`、`session.inbox.enqueued`、`permission.asked` 事件，把每个 OpenCode 会话同步成 `source='opencode'` 的 WinTask 任务：
-  - 开始执行 → `InProgress`（标题用中性文字如 `OpenCode 执行中 · 项目名`，附当前工具/等待确认说明）；成功 → `Done`（标题变为 `OpenCode 任务 · 项目名`）；失败/中断 → 回到 `Todo` 并保留失败记录；**不保存用户提示词原文**；
-  - 排队中的提示词（`inbox.enqueued`）在会话空闲时显示为 `Todo`（`OpenCode 排队中 · 项目名`，说明“排队等待执行”）；
-  - 每次执行在 `task_runs` 表写入一条技术执行流水（状态、会话标识、开始/结束时间、错误信息），仅用于排错，不作为工作记录主体展示。
-  - 自动同步任务自带起始日期（创建当天）；同一 OpenCode 会话可关联多条任务（最早一条为自动同步的主任务），`PUT /opencode/sessions/:sessionId` 与执行事件只更新主任务。
+  - 开始执行 → `InProgress`（附当前工具/等待确认说明）；成功 → `Done`；失败/中断 → 回到 `Todo` 并保留失败记录；状态只在状态列/实时说明展示，**不再写进标题**；**不保存用户提示词原文**；
+  - **标题与项目**：任务标题统一为 `项目名 · OpenCode 会话标题`（项目名取会话/插件所在目录的 basename，写回 `tasks.project` 用于筛选）；会话标题来自 OpenCode 自动生成的会话标题（`session.renamed` 事件实时写回，执行开始/收尾/总结时也会主动读取一次会话标题）；未命名时暂用 `项目名 · OpenCode 任务` 占位；
+  - 排队中的提示词（`inbox.enqueued`）在会话空闲时显示为 `Todo`（说明“排队等待执行”）；
+  - 每次执行在 `task_runs` 表写入一条技术执行流水（状态、会话标识、开始/结束时间、错误信息），仅用于排错，不作为工作记录主体展示；
+  - 自动同步任务自带起始日期（创建当天）；同一 OpenCode 会话可关联多条任务（最早一条为自动同步的主任务），`PUT /opencode/sessions/:sessionId` 与执行事件只更新主任务；
+  - 迁移 `0004` 新增 `tasks.project` 并从旧标题的 ` · ` 后缀提取项目名；升级时一次性从本机 OpenCode 会话列表读取现有任务的会话标题与项目名回填（不调用模型）。
 - **起始日期与截止日期**：任务 DTO 同时有 `startDate`（起始日期）与 `dueDate`（截止日期），均为 `YYYY-MM-DD` 或 `null`。新建任务默认起始日期为当天（可修改或清空），编辑弹窗「起始日期」与「截止日期」并排选择；管理窗口列表与任务记录弹窗顶部显示起始日期；OpenCode 同步任务、按工作项拆出任务、手动拆分任务默认起始日期为当天；旧任务在迁移 `0003` 中按 `created_at` 的本地日期回填。
 - **任务记录（工作内容记录）**：`task_worklogs` 表保存任务的工作内容记录（成果标题、实现了什么、如何实现、涉及文件、使用工具、来源、时间）。管理窗口操作列「记录」打开「任务记录」弹窗：
-  - 主体展示工作内容记录时间线，支持手动「新增记录」「编辑」「删除」「拆分为新任务」，也支持 OpenCode `/wintask-summary` 与 MCP 完成摘要写入；拆分记录接口 `POST /api/tasks/:id/worklogs/:worklogId/split` 把该记录移到新任务（继承来源、会话关联、状态与优先级），并同步两条任务的描述；
+  - 主体展示工作内容记录时间线，支持手动「新增记录」「编辑」「删除」「拆分为新任务」，也支持 OpenCode `/wintask-summary` 与 MCP 完成摘要写入；拆分记录接口 `POST /api/tasks/:id/worklogs/:worklogId/split` 把该记录移到新任务（继承来源、会话关联、项目、状态与优先级，标题带项目前缀），并同步两条任务的描述；
   - 对 OpenCode 任务提供「生成会话总结」按钮：点击调用 `POST /api/tasks/:id/request-summary` 触发该会话的 `/wintask-summary`（传入当前任务编号，总结第一项写回当前任务，其余工作项创建/复用同会话关联任务），按钮进入“正在生成总结…”并每 2 秒轮询直到出现新工作内容记录（最长 60 秒），失败给出错误提示；手动任务不显示该按钮；
   - 最近一次执行失败/中断时在弹窗顶部给出提示；成功/失败/耗时/会话等流水收在底部折叠的「执行日志（排错用）」中，默认收起；
   - 没有工作内容记录时提示可在 OpenCode 执行 `/wintask-summary`、点击「生成会话总结」或手动新增；编辑无描述的 OpenCode 任务时描述框下方会提示可去「记录」生成会话总结或手动填写。
-- **手动模型总结 `/wintask-summary`（整会话，按工作项拆分）**：在 OpenCode 当前会话执行 `/wintask-summary` 或在 WinTask 点「生成会话总结」时，插件才读取**整个会话**上下文（所有 assistant 回复按时间顺序摘录、全会话改动文件并集、工具调用总次数；文本上限约 4000 字，超长保留首尾）并调用一次当前会话模型生成严格 JSON 总结 `{"items":[{"title","achieved","how","files"}]}`；多个独立任务拆成多项，同一任务的多轮修改合并为一项。**每次总结按工作项追加工作内容记录**（来源 `opencode-summary`）并同步更新对应任务标题与最新描述（`实现：…` / `方式：…`）；第一项写回指定任务（命令行 `taskId=<编号>`）或会话主任务，其余每一项创建同会话关联任务（同标题已存在则复用，避免重复创建）。**平时同步不会自动调用模型**。不保存/不传入用户提示词原文；模型返回非 JSON 或旧单对象格式时兼容或使用整会话摘录与文件/工具信息做确定性兜底。已有历史任务不会自动回填总结。
+- **手动模型总结 `/wintask-summary`（整会话，按工作项拆分）**：在 OpenCode 当前会话执行 `/wintask-summary` 或在 WinTask 点「生成会话总结」时，插件才读取**整个会话**上下文（所有 assistant 回复按时间顺序摘录、全会话改动文件并集、工具调用总次数；文本上限约 4000 字，超长保留首尾）并调用一次当前会话模型生成严格 JSON 总结 `{"items":[{"title","achieved","how","files"}]}`；多个独立任务拆成多项，同一任务的多轮修改合并为一项。**每次总结按工作项追加工作内容记录**（来源 `opencode-summary`）并更新对应任务的最新描述（`实现：…` / `方式：…`）；**不覆盖任务标题**（标题来源为 OpenCode 会话标题）；第一项写回指定任务（命令行 `taskId=<编号>`）或会话主任务，其余每一项创建同会话关联任务（标题为 `项目名 · 成果标题`，同标题已存在则复用，避免重复创建）。**平时同步不会自动调用模型**。不保存/不传入用户提示词原文；模型返回非 JSON 或旧单对象格式时兼容或使用整会话摘录与文件/工具信息做确定性兜底。已有历史任务不会自动回填总结。
 - **WinTask 触发总结的机制**：API 通过本机 OpenCode CLI 执行 `opencode api post /api/session/<会话ID>/command --data {"name":"wintask-summary","text":"taskId=<任务编号>"}`（直接输入命令时 `text` 为空；不经过 shell）；CLI 路径依次尝试环境变量 `OPENCODE_CLI`、`%APPDATA%\npm\node_modules\@opencode\cli\bin\opencode.exe`、`%LOCALAPPDATA%\Programs\opencode\opencode.exe`、PATH 的 `opencode.exe`；找不到或调用失败返回 ProblemDetails 错误（400/404/502）。
 - **任务工具**：插件注册命名空间 `wintask` 的工具 `wintask_list_tasks`、`wintask_start_task`、`wintask_complete_task`，模型可列出 WinTask 待办/进行中任务、认领开始（置为进行中）并完成（置为已完成并写一条执行记录）；也可直接使用挂件里手动创建的任务。
 - **桥接发现与安全**：API 启动监听后把实际端口、随机令牌和进程号写入数据库同目录的 `bridge.json`（安装版 `%APPDATA%\com.wintask.app\bridge.json`，开发版 `apps/api/data/bridge.json`）；`/api/bridge/*` 校验 `Authorization: Bearer <token>`，仅接受本机回环调用。插件读取该文件，WinTask 未运行或文件缺失时静默跳过，不影响 OpenCode。
   - 开发环境想指定其他文件时可用环境变量 `WINTASK_BRIDGE_FILE` 或插件选项 `bridgeFile`（`opencode.jsonc` 的 `plugins` 对象形式）；也可用 `enabled: false` 关闭。
 - **桥接接口**（`/api/bridge`，Bearer 令牌）：
-  - `PUT /opencode/sessions/:sessionId`（创建/更新会话任务：标题、说明、状态、实时说明）
-  - `POST /opencode/sessions/:sessionId/runs/start`、`POST /opencode/sessions/:sessionId/runs/end`（幂等执行记录与状态收尾；结束时可带中性标题/描述）
-  - `POST /opencode/sessions/:sessionId/summary`（手动总结写回：请求字段 `taskId?`、`items:[{title,achieved,how?,files?}]`、`tools?`，兼容旧单条 `title/achieved/how/files/tools`；按工作项追加来源 `opencode-summary` 的工作内容记录并更新对应任务标题/描述，第一项写回 `taskId` 指定任务或会话主任务，其余新建或复用同会话同标题任务；响应含 `task/worklog` 与 `tasks/worklogs`）
+  - `PUT /opencode/sessions/:sessionId`（创建/更新会话任务：标题、说明、状态、实时说明、项目名 `project`；空项目不覆盖已有项目）
+  - `POST /opencode/sessions/:sessionId/runs/start`、`POST /opencode/sessions/:sessionId/runs/end`（幂等执行记录与状态收尾；可带项目名与会话标题/描述）
+  - `POST /opencode/sessions/:sessionId/summary`（手动总结写回：请求字段 `taskId?`、`project?`、`items:[{title,achieved,how?,files?}]`、`tools?`，兼容旧单条 `title/achieved/how/files/tools`；按工作项追加来源 `opencode-summary` 的工作内容记录并更新对应任务描述，第一项写回 `taskId` 指定任务或会话主任务且不覆盖标题，其余新建或复用同会话同标题任务并给标题加项目前缀；响应含 `task/worklog` 与 `tasks/worklogs`）
   - `GET /tasks`（按状态/来源/关键词列出）、`POST /tasks`（创建任务，支持 `startDate`，未传默认当天）、`PATCH /tasks/:id`（部分更新，支持 `startDate`）、`POST /tasks/:id/start`、`POST /tasks/:id/complete`（可带 `summary` 写一条工作内容记录，`source` 为 `manual/mcp/opencode-tool`）、`GET /tasks/:id/runs`（执行流水）
   - 公共接口：`GET /api/tasks/:id/worklogs`（工作内容记录，按时间倒序）、`POST /api/tasks/:id/worklogs`（手动新增）、`PATCH/DELETE /api/tasks/:id/worklogs/:worklogId`（编辑/删除）；`GET /api/tasks/:id/runs` 返回技术执行流水（按开始时间倒序）。
 - **前端刷新**：OpenCode 桥接写入不经过 Tauri 窗口，挂件每 2 秒、管理窗口显示时每 3 秒轮询一次（错误态下不轮询，避免打断报错提示）；挂件任务行显示 OpenCode 来源标签与实时说明，管理窗口标题下同样展示。
@@ -195,8 +197,10 @@ pnpm build:installer
 
 - 入口：`src/main.ts` 启动先 `initApiBaseUrl()`（`invoke('get_api_base_url')`，取 Rust 解析出的实际端口）再挂载；`App.vue` 按 `getCurrentWindow().label` 分流 `widget*` / `manager`。
 - API 客户端：`src/api/client.ts`（10s 超时、外部 `AbortSignal` 手动联动、ProblemDetails → `ApiError`、204）、`src/api/tasks.ts`（`@wintask/shared` 类型）。
-- 状态：Pinia Setup Stores `widgetStore`（`ensure_api` → 未完成前 50 条、快速添加、乐观勾选回滚、定向通知、请求取消/序号）与 `managerStore`（懒加载、隐藏置脏、300ms 搜索防抖、分页与页码收敛、CRUD 后刷新与定向通知）；`ensure_api` 返回的 `baseUrl` 会在成功后更新前端基址，重试换端口也能继续工作。
+- 状态：Pinia Setup Stores `widgetStore`（`ensure_api` → 未完成前 50 条、快速添加、乐观勾选回滚、定向通知、请求取消/序号）与 `managerStore`（懒加载、隐藏置脏、300ms 搜索防抖、分页与页码收敛、状态/项目筛选、项目列表加载、批量删除、CRUD 后刷新与定向通知）；`ensure_api` 返回的 `baseUrl` 会在成功后更新前端基址，重试换端口也能继续工作。
 - 视图/组件：`WidgetView`、`ManagerView` 及 `TaskRow`、`TaskEditDialog`、`ConfirmDialog`、`WidgetMenu`、`StatusTag`、`PriorityDot`、`ErrorBar`；`useTasksChanged` 通过 `emitTo` 只定向另一个窗口，目标为挂件时先取 `get_widget_label`。
+  - 管理窗口工具栏：状态筛选、项目筛选（全部项目 / 各项目 / 无项目（手动任务））、搜索、批量删除（选中数量）、刷新；表格最左为多选列（表头全选当前页），只对当前页选择生效，切换筛选/搜索/分页自动清空；批量删除确认后逐条调用删除接口（404 视为已删除），失败项保留选中并提示；
+  - 完成态样式：已完成任务不使用删除线；标题保持正常深色，标题前显示绿色 ✓ 标记，已完成行使用浅灰绿底色，状态列继续显示绿色「已完成」标签。
 - 事件：`tasks-changed`、`widget-shown`、`manager-shown`、`manager-hidden`；`clawdcursor` + WebView2 CDP 已完成真实窗口 UI 冒烟（挂件加载/快速添加/勾选、管理窗口懒加载/新建/搜索/删除、跨窗口同步、菜单置顶状态切换）。
 
 ## 当前 API（M1 + M2，SQLite 版）
@@ -204,7 +208,8 @@ pnpm build:installer
 - 迁移文件位于 `apps/api/drizzle/`（SQLite 方言）；API 启动时先对已有数据库文件做一次自动备份，再自动执行迁移，也可用 `pnpm --filter @wintask/api db:migrate` 手动应用。
 - 已实现：
   - `GET /api/health`（不查数据库）
-  - `GET /api/tasks`（`status` 可重复传、`q` 搜索、`page`、`pageSize`；固定排序与分页）
+  - `GET /api/tasks`（`status` 可重复传、`q` 搜索、`project` 项目筛选（具体项目名精确匹配，`none` 表示无项目/手动任务）、`page`、`pageSize`；固定排序与分页）
+  - `GET /api/tasks/projects`（返回任务中出现过的项目名，去重升序）
   - `GET /api/tasks/:id`
   - `POST /api/tasks`（201 + `Location`；默认 `Todo`/`Medium`/`previousStatus: null`；`description` trim 后为空落库 `NULL`；`startDate` 未传默认本地当天，可显式传日期或 `null`）
   - `PUT /api/tasks/:id`（`IMMEDIATE` 写事务内读旧值后全量更新；`previousStatus` 按状态流转规则维护；包含 `startDate`）
@@ -214,7 +219,7 @@ pnpm build:installer
   - `GET /api/tasks/:id/worklogs`、`POST /api/tasks/:id/worklogs`（201 + `Location`）、`PATCH /api/tasks/:id/worklogs/:worklogId`、`DELETE /api/tasks/:id/worklogs/:worklogId`（任务工作内容记录；任务 `description` 始终为最新一条记录摘要）
   - `POST /api/tasks/:id/request-summary`（202 `{accepted:true}`；仅 `source='opencode'` 任务可用，触发时带当前任务编号 `taskId`，404/400/502 返回 ProblemDetails）
   - `POST /api/tasks/:id/worklogs/:worklogId/split`（201 + `Location`；把该工作内容记录拆分为新任务并同步两条任务描述；任务/记录不存在 404）
-- 任务 DTO 新增 `source`（`manual` / `opencode`）、`activeDetail`（进行中实时说明，可为 `null`）与 `startDate`（起始日期 `YYYY-MM-DD`，可为 `null`）；`task_runs` 表保存技术执行流水（`status` 为 `running/succeeded/failed/interrupted`、`sessionId`、`summary`、`startedAt`、`endedAt`）；`task_worklogs` 表保存工作内容记录（`title`、`achieved`、`how`、`files_json`、`tools_json`、`source` 为 `opencode-summary/manual/mcp/opencode-tool`、`session_id`、`created_at`、`updated_at`）；`tasks` 表新增 `external_id`（OpenCode 会话标识）与 `(source, external_id)` 普通索引（同一会话可关联多条任务，最早一条为主任务）与 `start_date` 索引。
+- 任务 DTO 新增 `source`（`manual` / `opencode`）、`project`（项目名，可为 `null`）、`activeDetail`（进行中实时说明，可为 `null`）与 `startDate`（起始日期 `YYYY-MM-DD`，可为 `null`）；`task_runs` 表保存技术执行流水（`status` 为 `running/succeeded/failed/interrupted`、`sessionId`、`summary`、`startedAt`、`endedAt`）；`task_worklogs` 表保存工作内容记录（`title`、`achieved`、`how`、`files_json`、`tools_json`、`source` 为 `opencode-summary/manual/mcp/opencode-tool`、`session_id`、`created_at`、`updated_at`）；`tasks` 表新增 `external_id`（OpenCode 会话标识）与 `(source, external_id)` 普通索引（同一会话可关联多条任务，最早一条为主任务）、`start_date` 索引与 `project` 字段/索引（长度 ≤ 100）。
 - 状态流转：非 Done → Done 记录原状态；Done → Done 保持；Done → 非 Done 清空；新建即 Done 为 `null`；客户端取消完成时取 `previousStatus ?? 'Todo'`。
 - 桥接接口（`/api/bridge/*`，需要 `Authorization: Bearer <bridge.json 中的 token>`）用于 OpenCode 插件，详见「OpenCode 集成」章节。
 - 所有写接口的 `updated_at` 由数据库毫秒时间戳表达式维护；搜索使用 `LIKE ... ESCAPE '\'` 保留 `%`/`_`/`\` 字面量匹配（ASCII 大小写不敏感）；排序为未完成优先、截止日期升序且空值最后、创建时间与 id 降序。
@@ -225,9 +230,9 @@ pnpm build:installer
 
 - 测试框架：Vitest。
 - 后端：`apps/api` 使用 `fastify.inject()`（不监听端口），测试库为内存 SQLite（`test/setup.ts` 设置 `DATABASE_FILE=:memory:`、`BRIDGE_TOKEN=test-bridge-token`，不需要 PostgreSQL 或 `TEST_DATABASE_URL`）；`beforeAll` 调用 `runMigrations()`，`beforeEach` 清空 `task_worklogs`/`task_runs`/`tasks` 并重置 `sqlite_sequence`。
-- 后端 40 个测试：17 个接口行为测试覆盖 T-01~T-16 与起始日期校验/清空/PUT 更新（`/api/health`、POST 默认值/显式字段/只读 `previousStatus`/字段边界与非法值/空描述归一化、列表固定排序与 tiebreaker/多值与单值 status/搜索大小写与 `%` `_` 转义/分页、GET 单条与 404、PUT 全字段更新与 `updatedAt` 递增及 400/404、PUT 与 PATCH 状态流转一致、PATCH 全状态流转与 400/404、DELETE 204 后再 GET/DELETE 404、ProblemDetails 错误格式、CORS、数据库 `previous_status` 不变式）；5 个启动备份测试（测试/内存库跳过、仅已含 tasks 表的库才备份、备份内容一致、保留最新 5 份并忽略无关文件、备份目录推导）；10 个桥接测试（Bearer 令牌校验、会话任务幂等 upsert 与状态流转、执行开始/结束/历史/幂等、多插件实例重复事件去重、手动总结追加工作内容记录并更新任务、多工作项拆分与同标题复用、taskId 定向与主任务同步、缺少开始事件的收尾容错、任务工具接口与 404、桥接创建/部分更新/执行记录查询）；1 个迁移升级测试（含数据的 0000 库一路升级到 0003 后保留旧任务并回填本地起始日期、移除会话唯一索引可存多条关联任务）；2 个工作内容记录接口测试（手动新增/列表/编辑/删除与描述同步、拆分记录为新任务与双侧描述同步/404）；4 个 OpenCode 总结请求工具测试（CLI 参数含 taskId/候选顺序/执行成功/非法会话与任务编号/失败与缺失提示）；1 个请求总结接口测试（仅 OpenCode 任务、202 受理并携带 taskId、400/404/502 ProblemDetails）。
-- 桌面端 29 个测试（`apps/desktop`，happy-dom，`pnpm --filter @wintask/desktop test`）覆盖前端单测：`utils/date` 本地日期/逾期/临期/跨年/格式化边界（7）；`api/client` 基址（`get_api_base_url`）、超时、外部取消、网络失败、ProblemDetails、204（5）；`widgetStore` 初始化等待 ensure_api、快速添加、乐观勾选回滚、自身事件忽略、删除 404（9）；`managerStore` 懒加载、隐藏置脏、页码收敛、afterCreated/afterEdited、取消静默、300ms 防抖、定向通知（8）。
-- OpenCode 插件 13 个测试（`packages/opencode-plugin`，`node --test`）：标题提取、桥接信息校验与路径解析、桥接文件缺失降级、文本截断、location 过滤/项目名、**整会话**素材收集（多轮回复/文件并集/工具计数）与模型总结 JSON 解析（`items` 多工作项与旧单对象兼容）/兜底、`parseSummaryTaskId` 命令参数解析、事件同步（中性标题/执行开始/工具调用/失败）、排队提示词/重命名/成功收尾（不自动总结且不泄露提示词）、`/wintask-summary` 手动命令写回多工作项（无参数写回主任务、`taskId=8` 定向任务）、非 JSON 返回兜底、`wintask_*` 工具接口调用、WinTask 未运行时的友好提示。
+- 后端 42 个测试：18 个接口行为测试覆盖 T-01~T-16、起始日期校验/清空/PUT 更新与项目筛选/项目列表（`/api/health`、POST 默认值/显式字段/只读 `previousStatus`/字段边界与非法值/空描述归一化、列表固定排序与 tiebreaker/多值与单值 status/搜索大小写与 `%` `_` 转义/project 精确匹配与 `none` 无项目/project 与状态搜索组合/分页、`/api/tasks/projects` 去重升序、GET 单条与 404、PUT 全字段更新与 `updatedAt` 递增及 400/404、PUT 与 PATCH 状态流转一致、PATCH 全状态流转与 400/404、DELETE 204 后再 GET/DELETE 404、ProblemDetails 错误格式、CORS、数据库 `previous_status` 不变式）；5 个启动备份测试（测试/内存库跳过、仅已含 tasks 表的库才备份、备份内容一致、保留最新 5 份并忽略无关文件、备份目录推导）；11 个桥接测试（Bearer 令牌校验、会话任务幂等 upsert 与状态流转、执行开始/结束/历史/幂等、多插件实例重复事件去重、手动总结追加工作内容记录且不覆盖标题、多工作项拆分与项目前缀/同标题复用、taskId 定向与主任务同步、project 在会话同步/执行事件中写入与补写、缺少开始事件的收尾容错、任务工具接口与 404、桥接创建/部分更新/执行记录查询）；1 个迁移升级测试（含数据的 0000 库一路升级到 0004 后保留旧任务并回填本地起始日期与项目名、移除会话唯一索引可存多条关联任务、外部键检查通过）；2 个工作内容记录接口测试（手动新增/列表/编辑/删除与描述同步、拆分记录为新任务并继承项目/双侧描述同步/404）；4 个 OpenCode 总结请求工具测试（CLI 参数含 taskId/候选顺序/执行成功/非法会话与任务编号/失败与缺失提示）；1 个请求总结接口测试（仅 OpenCode 任务、202 受理并携带 taskId、400/404/502 ProblemDetails）。
+- 桌面端 32 个测试（`apps/desktop`，happy-dom，`pnpm --filter @wintask/desktop test`）覆盖前端单测：`utils/date` 本地日期/逾期/临期/跨年/格式化边界（7）；`api/client` 基址（`get_api_base_url`）、超时、外部取消、网络失败、ProblemDetails、204（5）；`widgetStore` 初始化等待 ensure_api、快速添加、乐观勾选回滚、自身事件忽略、删除 404（9）；`managerStore` 懒加载、隐藏置脏、页码收敛、afterCreated/afterEdited、取消静默、300ms 防抖、定向通知、项目筛选与项目列表加载、批量删除（含 404 视为成功）与部分失败保留编号（11）。
+- OpenCode 插件 13 个测试（`packages/opencode-plugin`，`node --test`）：标题提取、桥接信息校验与路径解析、桥接文件缺失降级、文本截断、location 过滤/项目名、`formatTaskTitle` 项目标题组合与占位会话标题过滤、**整会话**素材收集（多轮回复/文件并集/工具计数）与模型总结 JSON 解析（`items` 多工作项与旧单对象兼容）/兜底、`parseSummaryTaskId` 命令参数解析、事件同步（项目名/会话标题同步/执行开始/工具调用/失败，不再把状态写进标题）、排队提示词/会话重命名写回项目标题/成功收尾（不自动总结且不泄露提示词）、`/wintask-summary` 手动命令写回多工作项并携带项目（无参数写回主任务、`taskId=8` 定向任务）、非 JSON 返回兜底、`wintask_*` 工具接口调用、WinTask 未运行时的友好提示。
 - MCP 服务 5 个测试（`packages/wintask-mcp`，`node --test`）：桥接信息解析与路径、`initialize`/通知/`ping`/`tools/list` 与错误码、5 个工具的桥接请求与返回文本（含起始日期透传与展示）、WinTask 未运行时的友好错误、stdio 子进程逐行 JSON-RPC 与 stdin 关闭退出。
 - Rust 11 个测试（`apps/desktop/src-tauri`，`cargo test`）：`settings.rs` 默认值与 camelCase 序列化、旧 `apiBaseUrl` 忽略与保存往返、损坏 JSON 备份 `.bak` 回默认；`api_launcher.rs` health JSON 严格校验、Node 主版本解析、内置 Node 优先与系统 Node 回退、首选端口被占用时选空闲端口、回环基址格式化；`desktop_host.rs` 窗口状态文件识别（完整 / 缺失 / 损坏 / 无 `widget` / 字段不完整）、Win11 24H2+ 挂靠目标选择（`SHELLDLL_DefView` 与旧宿主回退）。
 - 质量门禁：`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo fmt --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test`。

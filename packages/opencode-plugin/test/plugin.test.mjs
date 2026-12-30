@@ -8,7 +8,9 @@ import {
   collectSessionMaterial,
   createWintaskPlugin,
   extractGeneratedText,
+  formatTaskTitle,
   isOwnLocation,
+  isUsableSessionTitle,
   parseBridgeInfo,
   parseSummaryJson,
   parseSummaryTaskId,
@@ -189,6 +191,18 @@ describe('plugin helpers', () => {
     assert.equal(isOwnLocation({ location: { directory: 'C:/x' } }, {}), true);
     assert.equal(projectNameFrom({ location: { directory: 'D:/code/WinTask' } }, ctx), 'WinTask');
     assert.equal(projectNameFrom({}, {}), '');
+
+    assert.equal(
+      formatTaskTitle('WinTask', '立即开课模块课程类别逻辑'),
+      'WinTask · 立即开课模块课程类别逻辑',
+    );
+    assert.equal(formatTaskTitle('', '会话标题'), '会话标题');
+    assert.equal(formatTaskTitle('WinTask', ''), 'WinTask · OpenCode 任务');
+    assert.equal(formatTaskTitle('项目'.repeat(80), '标'.repeat(200)).length, 200);
+    assert.equal(isUsableSessionTitle('整理本周周报'), true);
+    assert.equal(isUsableSessionTitle('新会话'), false);
+    assert.equal(isUsableSessionTitle('New Session'), false);
+    assert.equal(isUsableSessionTitle('   '), false);
   });
 
   it('collects whole-session material, builds prompts and parses model summary JSON', () => {
@@ -334,16 +348,16 @@ describe('plugin runtime', () => {
     assert.equal(requests[0].authorization, 'Bearer test-token-123');
     assert.deepEqual(requests[0].body, {
       runId: 'evt_start_1',
-      title: 'OpenCode 执行中',
+      title: 'OpenCode 任务',
       detail: 'OpenCode 执行中',
     });
 
     assert.equal(requests[1].method, 'PUT');
     assert.equal(requests[1].url, 'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_1');
     assert.deepEqual(requests[1].body, {
+      title: 'OpenCode 任务',
       activeDetail: '工具执行中',
       status: 'InProgress',
-      title: 'OpenCode 执行中',
     });
 
     assert.equal(requests[2].url, 'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_1/runs/end');
@@ -351,7 +365,7 @@ describe('plugin runtime', () => {
       runId: 'evt_start_1',
       status: 'failed',
       summary: '模型超时',
-      title: 'OpenCode 任务（失败）',
+      title: 'OpenCode 任务',
     });
     cleanup?.();
   });
@@ -398,23 +412,32 @@ describe('plugin runtime', () => {
     const cleanup = await plugin.setup(ctx);
     hooks.prompt({ sessionID: 'ses_2', prompt: { text: '请把本周工作整理成周报' } });
 
-    await waitFor(() => requests.length >= 3);
+    await waitFor(() => requests.length >= 4);
     assert.deepEqual(requests[0].body, {
-      title: 'OpenCode 排队中 · WinTask',
+      title: 'WinTask · OpenCode 任务',
+      project: 'WinTask',
       status: 'Todo',
       activeDetail: '排队等待执行',
     });
     assert.equal(requests[1].url.endsWith('/runs/start'), true);
     assert.deepEqual(requests[1].body, {
       runId: 'evt_2',
-      title: 'OpenCode 执行中 · WinTask',
+      title: 'WinTask · OpenCode 任务',
       detail: 'OpenCode 执行中',
+      project: 'WinTask',
     });
-    assert.equal(requests[2].url.endsWith('/runs/end'), true);
+    // 会话自动标题（session.renamed）实时写回任务标题：项目名 · 会话标题。
+    assert.equal(requests[2].url, 'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_2');
     assert.deepEqual(requests[2].body, {
+      title: 'WinTask · 整理本周周报',
+      project: 'WinTask',
+    });
+    assert.equal(requests[3].url.endsWith('/runs/end'), true);
+    assert.deepEqual(requests[3].body, {
       runId: 'evt_2',
       status: 'succeeded',
-      title: 'OpenCode 任务 · WinTask',
+      title: 'WinTask · 整理本周周报',
+      project: 'WinTask',
     });
     // 标题和请求体里都不出现用户指令原文；执行成功不自动调用模型总结。
     assert.equal(generatedPrompts.length, 0);
@@ -432,6 +455,7 @@ describe('plugin runtime', () => {
       [],
       { detailThrottleMs: 0 },
       {
+        location: { directory: 'D:/code/WinTask' },
         get: { title: '租户启停数据库补齐' },
         context: {
           data: [
@@ -471,6 +495,7 @@ describe('plugin runtime', () => {
     assert.doesNotMatch(generatedPrompts[0].prompt, /请把租户启停字段补齐并测试/);
 
     const firstBody = {
+      project: 'WinTask',
       items: [
         {
           title: '补齐租户启停字段',
@@ -534,6 +559,7 @@ describe('plugin runtime', () => {
     assert.equal(generatedPrompts.length, 1);
     assert.equal(requests.length, 1);
     assert.equal(requests[0].body.taskId, undefined);
+    assert.equal('project' in requests[0].body, false);
     assert.equal(requests[0].body.items.length, 1);
     assert.equal(requests[0].body.items[0].title, '已修复登录问题');
     assert.match(requests[0].body.items[0].achieved, /已修复登录问题/);
