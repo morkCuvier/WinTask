@@ -111,3 +111,7 @@ export function updateTaskWorklog(
 export function deleteTaskWorklog(id: number, worklogId: number): Promise<void> {
   return request<void>(`/api/tasks/${id}/worklogs/${worklogId}`, { method: 'DELETE' });
 }
+
+export function requestTaskSummary(id: number): Promise<{ accepted: true }> {
+  return request<{ accepted: true }>(`/api/tasks/${id}/request-summary`, { method: 'POST' });
+}

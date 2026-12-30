@@ -15,6 +15,7 @@ import { db } from '../db/client.js';
 import { nowMs, taskRuns, tasks } from '../db/schema.js';
 import { HttpError } from '../errors.js';
 import { toTaskDto, toTaskRunDto } from '../mappers.js';
+import { requestOpenCodeSummary } from '../summaryRequester.js';
 import { nextPreviousStatus } from '../taskStatus.js';
 
 const idParamsSchema = z.object({
@@ -240,6 +241,36 @@ export async function taskRoutes(app: FastifyInstance) {
         throw new HttpError(404, '任务不存在');
       }
       return reply.code(204).send();
+    },
+  );
+
+  server.post(
+    '/tasks/:id/request-summary',
+    {
+      schema: {
+        params: idParamsSchema,
+        response: { 202: z.object({ accepted: z.literal(true) }) },
+      },
+    },
+    async (request, reply) => {
+      const row = db
+        .select()
+        .from(tasks)
+        .where(eq(tasks.id, request.params.id))
+        .limit(1)
+        .get();
+      if (!row) {
+        throw new HttpError(404, '任务不存在');
+      }
+      if (row.source !== 'opencode' || !row.externalId) {
+        throw new HttpError(400, '仅 OpenCode 任务支持请求会话总结');
+      }
+      const result = await requestOpenCodeSummary(row.externalId);
+      if (!result.ok) {
+        throw new HttpError(502, result.error);
+      }
+      reply.code(202);
+      return { accepted: true as const };
     },
   );
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import type { TaskDto, TaskRunDto, TaskWorklogDto, TaskWorklogSource } from '@wintask/shared';
 import { getErrorMessage, isAbortError } from '../api/client';
@@ -8,6 +8,7 @@ import {
   deleteTaskWorklog,
   getTaskRuns,
   getTaskWorklogs,
+  requestTaskSummary,
   updateTaskWorklog,
 } from '../api/tasks';
 import { formatDueDate } from '../utils/date';
@@ -116,11 +117,23 @@ async function loadAll(): Promise<void> {
   }
 }
 
+const requestingSummary = ref(false);
+let summaryPollTimer: ReturnType<typeof setInterval> | undefined;
+
+function stopSummaryPolling(): void {
+  if (summaryPollTimer) {
+    clearInterval(summaryPollTimer);
+    summaryPollTimer = undefined;
+  }
+  requestingSummary.value = false;
+}
+
 watch(
   () => [props.modelValue, props.task?.id, props.task?.updatedAt] as const,
   ([visible, taskId], previous) => {
     if (!visible || taskId === undefined) {
       requestSeq += 1;
+      stopSummaryPolling();
       return;
     }
     const wasVisible = previous?.[0] ?? false;
@@ -129,10 +142,54 @@ watch(
       worklogs.value = [];
       runs.value = [];
       logExpanded.value = false;
+      stopSummaryPolling();
     }
     void loadAll();
   },
 );
+
+onUnmounted(() => {
+  stopSummaryPolling();
+});
+
+/** 请求 OpenCode 对当前任务所属会话做整会话总结，并轮询等待新的工作内容记录。 */
+async function requestSummary(): Promise<void> {
+  const task = props.task;
+  if (!task || requestingSummary.value) {
+    return;
+  }
+  if (task.source !== 'opencode') {
+    ElMessage.warning('仅 OpenCode 任务支持生成会话总结');
+    return;
+  }
+  const beforeCount = worklogs.value.length;
+  requestingSummary.value = true;
+  try {
+    await requestTaskSummary(task.id);
+    ElMessage.info('已请求 OpenCode 总结整个会话，请稍候…');
+    let attempts = 0;
+    if (summaryPollTimer) {
+      clearInterval(summaryPollTimer);
+    }
+    summaryPollTimer = setInterval(async () => {
+      attempts += 1;
+      await loadAll();
+      if (worklogs.value.length > beforeCount) {
+        stopSummaryPolling();
+        ElMessage.success('会话总结已生成');
+        emit('changed');
+      } else if (attempts >= 30) {
+        stopSummaryPolling();
+        ElMessage.warning('总结请求已发送，但暂未收到结果，请稍后刷新');
+      }
+    }, 2000);
+  } catch (err) {
+    stopSummaryPolling();
+    if (!isAbortError(err)) {
+      ElMessage.error(getErrorMessage(err));
+    }
+  }
+}
 
 const editorVisible = ref(false);
 const editingWorklog = ref<TaskWorklogDto | null>(null);
@@ -273,9 +330,21 @@ async function removeWorklog(worklog: TaskWorklogDto): Promise<void> {
 
     <div class="record-section-head">
       <span class="record-section-title">工作内容记录</span>
-      <el-button type="primary" size="small" class="add-worklog-btn" @click="openCreateWorklog">
-        ＋ 新增记录
-      </el-button>
+      <div class="record-section-actions">
+        <el-button
+          v-if="task?.source === 'opencode'"
+          size="small"
+          class="request-summary-btn"
+          :loading="requestingSummary"
+          :disabled="requestingSummary || loading"
+          @click="requestSummary"
+        >
+          {{ requestingSummary ? '正在生成总结…' : '生成会话总结' }}
+        </el-button>
+        <el-button type="primary" size="small" class="add-worklog-btn" @click="openCreateWorklog">
+          ＋ 新增记录
+        </el-button>
+      </div>
     </div>
 
     <div v-if="loading && worklogs.length === 0" class="runs-state">加载中…</div>
@@ -471,6 +540,12 @@ async function removeWorklog(worklog: TaskWorklogDto): Promise<void> {
   color: var(--color-text);
   font-size: 13px;
   font-weight: 600;
+}
+
+.record-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .worklog-list {

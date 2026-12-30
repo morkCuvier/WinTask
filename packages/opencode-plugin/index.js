@@ -163,25 +163,23 @@ export function parseSummaryJson(text) {
   return { title, achieved, how };
 }
 
+const SESSION_TEXT_LIMIT = 4000;
+const SEGMENT_LIMIT = 600;
+
 /**
- * 从会话上下文中提取当前一轮执行的总结素材：
- * 最后一条用户消息之后的 assistant 消息 → 最终文本、改动文件、工具调用次数。
+ * 从整个会话上下文中提取总结素材：
+ * 所有 assistant 回复文本（按时间顺序、逐条截断并限制总量）、全会话改动文件并集、工具调用总次数。
  * 不保留用户提示词原文，只用于向模型生成总结。
  */
-export function collectTurnMaterial(messages) {
+export function collectSessionMaterial(messages) {
   const list = Array.isArray(messages) ? messages : [];
-  let lastUserIndex = -1;
-  for (let index = list.length - 1; index >= 0; index -= 1) {
-    if (list[index]?.type === 'user') {
-      lastUserIndex = index;
-      break;
-    }
-  }
-  const turn = lastUserIndex >= 0 ? list.slice(lastUserIndex + 1) : list;
-  const assistants = turn.filter((message) => message?.type === 'assistant');
-  let finalText = '';
-  for (let index = assistants.length - 1; index >= 0; index -= 1) {
-    const content = Array.isArray(assistants[index].content) ? assistants[index].content : [];
+  const assistants = list.filter((message) => message?.type === 'assistant');
+  const segments = [];
+  const files = new Set();
+  const toolCounts = new Map();
+
+  for (const message of assistants) {
+    const content = Array.isArray(message.content) ? message.content : [];
     const text = content
       .filter((part) => part?.type === 'text' && typeof part.text === 'string')
       .map((part) => part.text.trim())
@@ -189,14 +187,8 @@ export function collectTurnMaterial(messages) {
       .join('\n')
       .trim();
     if (text) {
-      finalText = text;
-      break;
+      segments.push(truncateText(text, SEGMENT_LIMIT) ?? '');
     }
-  }
-
-  const files = new Set();
-  const toolCounts = new Map();
-  for (const message of assistants) {
     if (Array.isArray(message.snapshot?.files)) {
       for (const file of message.snapshot.files) {
         if (typeof file === 'string' && file.trim()) {
@@ -213,24 +205,55 @@ export function collectTurnMaterial(messages) {
     }
   }
 
+  const lastText = segments.length > 0 ? segments[segments.length - 1] : '';
+  let finalText = segments.join('\n---\n');
+  if (finalText.length > SESSION_TEXT_LIMIT && segments.length > 1) {
+    const first = segments[0];
+    const tail = [];
+    let used = first.length;
+    for (let index = segments.length - 1; index >= 1; index -= 1) {
+      const segment = segments[index];
+      if (used + segment.length + 10 > SESSION_TEXT_LIMIT) {
+        break;
+      }
+      tail.unshift(segment);
+      used += segment.length + 10;
+    }
+    const omitted = segments.length - 1 - tail.length;
+    finalText = [first, omitted > 0 ? `（省略中间 ${omitted} 条回复）` : '', ...tail]
+      .filter(Boolean)
+      .join('\n---\n');
+  }
+  if (finalText.length > SESSION_TEXT_LIMIT) {
+    finalText = finalText.slice(0, SESSION_TEXT_LIMIT);
+  }
+
   return {
-    finalText: truncateText(finalText, 4000) ?? '',
+    finalText,
+    lastText,
+    messageCount: assistants.length,
     files: [...files].slice(0, 30),
     tools: [...toolCounts.entries()].map(([name, count]) => ({ name, count })),
   };
 }
 
-/** 构建让模型输出严格 JSON 的总结指令（仅在用户执行 /wintask-summary 命令时调用）。 */
-export function buildSummaryPrompt({ sessionTitle, finalText, files = [], tools = [] }) {
+/** 构建让模型输出严格 JSON 的整会话总结指令（仅在手动执行 /wintask-summary 或点击按钮时调用）。 */
+export function buildSummaryPrompt({
+  sessionTitle,
+  finalText,
+  files = [],
+  tools = [],
+  messageCount,
+}) {
   const fileText = files.length > 0 ? files.join('、') : '（无记录）';
   const toolText =
     tools.length > 0 ? tools.map((item) => `${item.name}×${item.count}`).join('、') : '（无记录）';
   return [
-    '请作为任务总结助手，根据下面 OpenCode 会话的执行信息，总结这次会话的成果。',
+    '请作为任务总结助手，根据下面 OpenCode 整个会话的执行信息，总结整个会话的成果（不要只看最后一轮）。',
     '只输出一个 JSON 对象，不要 Markdown 代码块或额外说明，字段如下：',
     '{"title":"不超过40字的成果标题，说明实现了什么","achieved":"1-3句话说明实现了什么","how":"1-3句话说明如何实现（关键步骤、修改文件、工具）"}',
     sessionTitle ? `会话标题：${sessionTitle}` : '',
-    `最终回复：\n${finalText || '（无文本回复）'}`,
+    `会话回复摘要（按时间顺序${messageCount ? `，共 ${messageCount} 条` : ''}）：\n${finalText || '（无文本回复）'}`,
     `改动文件：${fileText}`,
     `使用工具：${toolText}`,
   ]
@@ -238,10 +261,11 @@ export function buildSummaryPrompt({ sessionTitle, finalText, files = [], tools 
     .join('\n\n');
 }
 
-/** 模型总结不可用时的确定性兜底：从最终回复与文件/工具信息拼出简洁总结。 */
+/** 模型总结不可用时的确定性兜底：从整会话摘录与文件/工具信息拼出简洁总结。 */
 export function buildFallbackSummary(material, sessionTitle, defaultTitle = DEFAULT_TITLE) {
+  const titleSource = material.lastText || material.finalText || '';
   const firstLine =
-    (material.finalText ?? '')
+    titleSource
       .split(/\r?\n/)
       .map((line) => line.trim())
       .find(Boolean) ?? '';
@@ -257,7 +281,7 @@ export function buildFallbackSummary(material, sessionTitle, defaultTitle = DEFA
     truncateText(sessionTitle, 60) ??
     truncateText(defaultTitle, 60) ??
     DEFAULT_TITLE;
-  const achieved = truncateText(material.finalText, 300) ?? '完成了一次 OpenCode 会话执行';
+  const achieved = truncateText(material.finalText, 600) ?? '完成了一次 OpenCode 会话执行';
   const howParts = [];
   if (material.files.length > 0) {
     const shown = material.files.slice(0, 5).join('、');
@@ -643,7 +667,7 @@ export function createWintaskPlugin(deps = {}) {
           }
         }
 
-        const material = collectTurnMaterial(messages);
+        const material = collectSessionMaterial(messages);
         let summary = null;
         if (ctx.session && typeof ctx.session.generate === 'function') {
           try {

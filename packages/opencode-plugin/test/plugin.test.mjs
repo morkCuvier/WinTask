@@ -5,7 +5,7 @@ import {
   bridgeRequest,
   buildFallbackSummary,
   buildSummaryPrompt,
-  collectTurnMaterial,
+  collectSessionMaterial,
   createWintaskPlugin,
   extractGeneratedText,
   isOwnLocation,
@@ -190,7 +190,7 @@ describe('plugin helpers', () => {
     assert.equal(projectNameFrom({}, {}), '');
   });
 
-  it('collects turn material, builds prompts and parses model summary JSON', () => {
+  it('collects whole-session material, builds prompts and parses model summary JSON', () => {
     const messages = [
       { type: 'user', text: '把租户启停字段补齐' },
       {
@@ -203,17 +203,31 @@ describe('plugin helpers', () => {
         ],
         snapshot: { files: ['apps/api/src/db/schema.ts', 'apps/api/drizzle/0002.sql'] },
       },
+      { type: 'user', text: '再整理接口文档' },
+      {
+        type: 'assistant',
+        content: [
+          { type: 'tool', name: 'write' },
+          { type: 'text', text: '已整理接口文档并补充示例。' },
+        ],
+        snapshot: { files: ['docs/api.md'] },
+      },
     ];
-    const material = collectTurnMaterial(messages);
+    const material = collectSessionMaterial(messages);
     assert.deepEqual(material.files, [
       'apps/api/src/db/schema.ts',
       'apps/api/drizzle/0002.sql',
+      'docs/api.md',
     ]);
     assert.deepEqual(material.tools, [
       { name: 'edit', count: 2 },
       { name: 'shell', count: 1 },
+      { name: 'write', count: 1 },
     ]);
+    assert.equal(material.messageCount, 2);
     assert.match(material.finalText, /已补齐字段/);
+    assert.match(material.finalText, /已整理接口文档/);
+    assert.match(material.lastText, /已整理接口文档/);
 
     const prompt = buildSummaryPrompt({
       sessionTitle: '租户启停功能',
@@ -221,8 +235,12 @@ describe('plugin helpers', () => {
     });
     assert.match(prompt, /只输出一个 JSON 对象/);
     assert.match(prompt, /租户启停功能/);
+    assert.match(prompt, /整个会话/);
+    assert.match(prompt, /会话回复摘要（按时间顺序，共 2 条）/);
     assert.doesNotMatch(prompt, /把租户启停字段补齐/);
+    assert.doesNotMatch(prompt, /再整理接口文档/);
     assert.match(prompt, /edit×2/);
+    assert.match(prompt, /docs\/api\.md/);
 
     assert.deepEqual(
       parseSummaryJson('```json\n{"title":"补齐字段","achieved":"完成补齐","how":"修改迁移"}\n```'),
@@ -249,9 +267,11 @@ describe('plugin helpers', () => {
     assert.equal(extractGeneratedText(undefined), '');
 
     const fallback = buildFallbackSummary(material, '租户启停功能', 'OpenCode 会话');
-    assert.equal(fallback.title, '已补齐字段');
+    assert.equal(fallback.title, '已整理接口文档并补充示例。');
+    assert.match(fallback.achieved, /已补齐字段/);
+    assert.match(fallback.achieved, /已整理接口文档/);
     assert.match(fallback.how, /修改文件：apps\/api\/src\/db\/schema\.ts/);
-    assert.match(fallback.how, /使用工具：edit×2、shell×1/);
+    assert.match(fallback.how, /使用工具：edit×2、shell×1、write×1/);
   });
 });
 
@@ -415,7 +435,7 @@ describe('plugin runtime', () => {
 
     assert.equal(generatedPrompts.length, 1);
     assert.equal(generatedPrompts[0].sessionID, 'ses_cmd');
-    assert.match(generatedPrompts[0].prompt, /最终回复：/);
+    assert.match(generatedPrompts[0].prompt, /会话回复摘要/);
     assert.match(generatedPrompts[0].prompt, /apps\/api\/src\/db\/schema\.ts/);
     assert.doesNotMatch(generatedPrompts[0].prompt, /请把租户启停字段补齐并测试/);
 
