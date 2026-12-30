@@ -10,8 +10,15 @@ import {
   taskWorklogDtoSchema,
 } from '@wintask/shared';
 import { env } from '../env.js';
+import { toLocalDateString } from '../date.js';
 import { db } from '../db/client.js';
-import { taskRuns, taskWorklogs, tasks, type TaskRow } from '../db/schema.js';
+import {
+  taskRuns,
+  taskWorklogs,
+  tasks,
+  type TaskRow,
+  type TaskWorklogRow,
+} from '../db/schema.js';
 import { HttpError, problemDetailsBody } from '../errors.js';
 import { toTaskDto, toTaskRunDto, toTaskWorklogDto } from '../mappers.js';
 import { nextPreviousStatus } from '../taskStatus.js';
@@ -42,17 +49,39 @@ const runEndBodySchema = z.object({
   description: z.string().trim().max(2000).nullable().optional(),
 });
 
-const sessionSummaryBodySchema = z.object({
+const summaryItemSchema = z.object({
   title: z.string().trim().min(1).max(200),
   achieved: z.string().trim().min(1).max(2000),
   how: z.string().trim().max(2000).optional().default(''),
   files: z.array(z.string().trim().min(1).max(300)).max(30).optional().default([]),
-  tools: z.array(z.string().trim().min(1).max(100)).max(30).optional().default([]),
 });
+
+// 同一会话可拆分多个工作项：items 为多任务格式；title/achieved 保留兼容旧版单条格式。
+const sessionSummaryBodySchema = z
+  .object({
+    taskId: z.number().int().positive().optional(),
+    items: z.array(summaryItemSchema).min(1).max(20).optional(),
+    title: z.string().trim().min(1).max(200).optional(),
+    achieved: z.string().trim().min(1).max(2000).optional(),
+    how: z.string().trim().max(2000).optional(),
+    files: z.array(z.string().trim().min(1).max(300)).max(30).optional(),
+    tools: z.array(z.string().trim().min(1).max(100)).max(30).optional().default([]),
+  })
+  .superRefine((value, ctx) => {
+    if (!value.items && (value.title === undefined || value.achieved === undefined)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: '请提供要写入的工作内容（items 或 title/achieved）',
+        path: ['items'],
+      });
+    }
+  });
 
 const sessionSummaryResponseSchema = z.object({
   task: taskDtoSchema,
   worklog: taskWorklogDtoSchema,
+  tasks: z.array(taskDtoSchema),
+  worklogs: z.array(taskWorklogDtoSchema),
 });
 
 const runRefSchema = z.object({
@@ -88,6 +117,7 @@ const createBridgeTaskBodySchema = z.object({
   description: z.string().trim().max(2000).nullable().optional(),
   status: taskStatusSchema.optional(),
   priority: z.enum(['Low', 'Medium', 'High']).optional(),
+  startDate: z.iso.date().nullable().optional(),
   dueDate: z.iso.date().nullable().optional(),
 });
 
@@ -96,6 +126,7 @@ const updateBridgeTaskBodySchema = z.object({
   description: z.string().trim().max(2000).nullable().optional(),
   status: taskStatusSchema.optional(),
   priority: z.enum(['Low', 'Medium', 'High']).optional(),
+  startDate: z.iso.date().nullable().optional(),
   dueDate: z.iso.date().nullable().optional(),
 });
 
@@ -115,10 +146,12 @@ function upsertOpenCodeSession(sessionId: string, input: z.infer<typeof sessionU
   return db.transaction(
     (tx) => {
       const now = new Date();
+      // 同一会话可关联多条任务：最早一条为自动同步的主任务。
       const existing = tx
         .select()
         .from(tasks)
         .where(and(eq(tasks.source, OPENCODE_SOURCE), eq(tasks.externalId, sessionId)))
+        .orderBy(asc(tasks.id))
         .limit(1)
         .get();
 
@@ -132,6 +165,7 @@ function upsertOpenCodeSession(sessionId: string, input: z.infer<typeof sessionU
             status,
             previousStatus: null,
             priority: 'Medium',
+            startDate: toLocalDateString(now),
             dueDate: null,
             source: OPENCODE_SOURCE,
             externalId: sessionId,
@@ -236,6 +270,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
             .select()
             .from(tasks)
             .where(and(eq(tasks.source, OPENCODE_SOURCE), eq(tasks.externalId, sessionId)))
+            .orderBy(asc(tasks.id))
             .limit(1)
             .get();
           if (!task) {
@@ -246,6 +281,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
                 status: 'InProgress',
                 previousStatus: null,
                 priority: 'Medium',
+                startDate: toLocalDateString(now),
                 source: OPENCODE_SOURCE,
                 externalId: sessionId,
                 activeDetail: cleanText(body.detail) ?? 'OpenCode 执行中',
@@ -336,6 +372,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
             .select()
             .from(tasks)
             .where(and(eq(tasks.source, OPENCODE_SOURCE), eq(tasks.externalId, sessionId)))
+            .orderBy(asc(tasks.id))
             .limit(1)
             .get();
           if (!task) {
@@ -346,6 +383,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
                 status: 'Todo',
                 previousStatus: null,
                 priority: 'Medium',
+                startDate: toLocalDateString(now),
                 source: OPENCODE_SOURCE,
                 externalId: sessionId,
                 createdAt: now,
@@ -467,50 +505,155 @@ export async function bridgeRoutes(app: FastifyInstance) {
       const body = request.body;
       return db.transaction(
         (tx) => {
-          const existing = tx
+          const now = new Date();
+          const sessionTasks = tx
             .select()
             .from(tasks)
             .where(and(eq(tasks.source, OPENCODE_SOURCE), eq(tasks.externalId, sessionId)))
-            .limit(1)
-            .get();
-          if (!existing) {
+            .orderBy(asc(tasks.id))
+            .all();
+          if (sessionTasks.length === 0) {
             throw new HttpError(404, '任务不存在');
           }
-          const now = new Date();
-          const how = body.how ?? '';
-          const worklog = tx
-            .insert(taskWorklogs)
-            .values({
-              taskId: existing.id,
-              title: body.title,
-              achieved: body.achieved,
-              how,
-              filesJson: encodeStringArray(body.files),
-              toolsJson: encodeStringArray(body.tools),
-              source: 'opencode-summary',
-              sessionId,
-              createdAt: now,
-              updatedAt: now,
-            })
-            .returning()
-            .get();
-          if (!worklog) {
+          const primary = sessionTasks[0];
+          let target = primary;
+          if (body.taskId !== undefined) {
+            const found = sessionTasks.find((task) => task.id === body.taskId);
+            if (!found) {
+              throw new HttpError(404, '任务不存在');
+            }
+            target = found;
+          }
+
+          const items =
+            body.items && body.items.length > 0
+              ? body.items
+              : [
+                  {
+                    title: body.title as string,
+                    achieved: body.achieved as string,
+                    how: body.how ?? '',
+                    files: body.files ?? [],
+                  },
+                ];
+          const toolsJson = encodeStringArray(body.tools);
+          const updatedTasks: TaskRow[] = [];
+          const createdWorklogs: TaskWorklogRow[] = [];
+          let primaryTask: TaskRow | undefined;
+          let primaryWorklog: TaskWorklogRow | undefined;
+
+          for (let index = 0; index < items.length; index += 1) {
+            const item = items[index];
+            const description = worklogDescription(item.achieved, item.how);
+            let taskRow: TaskRow;
+            if (index === 0) {
+              const updated = tx
+                .update(tasks)
+                .set({
+                  title: item.title,
+                  description,
+                  updatedAt: now,
+                })
+                .where(eq(tasks.id, target.id))
+                .returning()
+                .get();
+              if (!updated) {
+                throw new HttpError(500, '服务器内部错误');
+              }
+              taskRow = updated;
+            } else {
+              // 同会话同标题任务复用，避免重复总结反复创建同名任务（每次查库以拿到本轮刚创建/改名的任务）。
+              const existing = tx
+                .select()
+                .from(tasks)
+                .where(
+                  and(
+                    eq(tasks.source, OPENCODE_SOURCE),
+                    eq(tasks.externalId, sessionId),
+                    eq(tasks.title, item.title),
+                  ),
+                )
+                .orderBy(asc(tasks.id))
+                .limit(1)
+                .get();
+              if (existing) {
+                const updated = tx
+                  .update(tasks)
+                  .set({
+                    title: item.title,
+                    description,
+                    updatedAt: now,
+                  })
+                  .where(eq(tasks.id, existing.id))
+                  .returning()
+                  .get();
+                if (!updated) {
+                  throw new HttpError(500, '服务器内部错误');
+                }
+                taskRow = updated;
+              } else {
+                const created = tx
+                  .insert(tasks)
+                  .values({
+                    title: item.title,
+                    description,
+                    // 拆出的工作项沿用目标任务状态（会话已完成时通常为 Done）。
+                    status: target.status,
+                    previousStatus: null,
+                    priority: target.priority,
+                    startDate: toLocalDateString(now),
+                    dueDate: null,
+                    source: OPENCODE_SOURCE,
+                    externalId: sessionId,
+                    activeDetail: null,
+                    createdAt: now,
+                    updatedAt: now,
+                  })
+                  .returning()
+                  .get();
+                if (!created) {
+                  throw new HttpError(500, '服务器内部错误');
+                }
+                taskRow = created;
+              }
+            }
+
+            const worklog = tx
+              .insert(taskWorklogs)
+              .values({
+                taskId: taskRow.id,
+                title: item.title,
+                achieved: item.achieved,
+                how: item.how ?? '',
+                filesJson: encodeStringArray(item.files),
+                toolsJson,
+                source: 'opencode-summary',
+                sessionId,
+                createdAt: now,
+                updatedAt: now,
+              })
+              .returning()
+              .get();
+            if (!worklog) {
+              throw new HttpError(500, '服务器内部错误');
+            }
+            updatedTasks.push(taskRow);
+            createdWorklogs.push(worklog);
+            if (index === 0) {
+              primaryTask = taskRow;
+              primaryWorklog = worklog;
+            }
+          }
+
+          if (!primaryTask || !primaryWorklog) {
             throw new HttpError(500, '服务器内部错误');
           }
-          const updated = tx
-            .update(tasks)
-            .set({
-              title: body.title,
-              description: worklogDescription(body.achieved, how),
-              updatedAt: now,
-            })
-            .where(eq(tasks.id, existing.id))
-            .returning()
-            .get();
-          if (!updated) {
-            throw new HttpError(500, '服务器内部错误');
-          }
-          return { task: toTaskDto(updated), worklog: toTaskWorklogDto(worklog) };
+          return {
+            task: toTaskDto(primaryTask),
+            worklog: toTaskWorklogDto(primaryWorklog),
+            tasks: updatedTasks.map(toTaskDto),
+            worklogs: createdWorklogs.map(toTaskWorklogDto),
+          };
         },
         { behavior: 'immediate' },
       );
@@ -578,6 +721,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
           status: body.status ?? 'Todo',
           previousStatus: null,
           priority: body.priority ?? 'Medium',
+          startDate: body.startDate === undefined ? toLocalDateString(now) : body.startDate,
           dueDate: body.dueDate ?? null,
           source: 'manual',
           activeDetail: null,
@@ -624,6 +768,9 @@ export async function bridgeRoutes(app: FastifyInstance) {
           }
           if (body.priority !== undefined) {
             updates.priority = body.priority;
+          }
+          if (body.startDate !== undefined) {
+            updates.startDate = body.startDate;
           }
           if (body.dueDate !== undefined) {
             updates.dueDate = body.dueDate;

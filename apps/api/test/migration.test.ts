@@ -15,30 +15,64 @@ function migrationStatements(fileName: string): string[] {
 }
 
 describe('sqlite migrations', () => {
-  it('upgrades a 0000 database with existing tasks to the OpenCode bridge schema', () => {
+  it('upgrades a 0000 database with existing tasks through 0003 (start date backfill and multi-task sessions)', () => {
     const db = new Database(':memory:');
-    for (const statement of migrationStatements('0000_flimsy_moon_knight.sql')) {
+    const files = [
+      '0000_flimsy_moon_knight.sql',
+      '0001_reflective_talkback.sql',
+      '0002_reflective_firedrake.sql',
+      '0003_serious_mongu.sql',
+    ];
+    for (const statement of migrationStatements(files[0])) {
       db.exec(statement);
     }
-    db.prepare("INSERT INTO tasks (title, status) VALUES ('旧任务', 'Todo')").run();
+    // 用本地中午避免 UTC 偏移跨日，验证回填按本地日期计算。
+    const createdAt = new Date(2026, 2, 15, 12, 0, 0).getTime();
+    db.prepare('INSERT INTO tasks (title, status, created_at) VALUES (?, ?, ?)').run(
+      '旧任务',
+      'Todo',
+      createdAt,
+    );
 
-    for (const statement of migrationStatements('0001_reflective_talkback.sql')) {
-      db.exec(statement);
+    for (const file of files.slice(1)) {
+      for (const statement of migrationStatements(file)) {
+        db.exec(statement);
+      }
     }
 
     const row = db
-      .prepare('SELECT title, source, external_id, active_detail FROM tasks')
+      .prepare('SELECT title, source, external_id, active_detail, start_date FROM tasks')
       .get() as Record<string, unknown>;
     expect(row).toEqual({
       title: '旧任务',
       source: 'manual',
       external_id: null,
       active_detail: null,
+      start_date: '2026-03-15',
     });
-    const runsTable = db
-      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_runs'")
+    for (const table of ['task_runs', 'task_worklogs']) {
+      const found = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(table);
+      expect(found).toBeTruthy();
+    }
+    // 唯一索引已移除：同一 OpenCode 会话可以关联多条任务。
+    const oldIndex = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'ux_tasks_source_external_id'",
+      )
       .get();
-    expect(runsTable).toBeTruthy();
+    expect(oldIndex).toBeUndefined();
+    db.prepare(
+      "INSERT INTO tasks (title, source, external_id) VALUES ('工作项 A', 'opencode', 'ses_same')",
+    ).run();
+    db.prepare(
+      "INSERT INTO tasks (title, source, external_id) VALUES ('工作项 B', 'opencode', 'ses_same')",
+    ).run();
+    const count = db
+      .prepare("SELECT count(*) AS total FROM tasks WHERE external_id = 'ses_same'")
+      .get() as { total: number };
+    expect(count.total).toBe(2);
     db.close();
   });
 });

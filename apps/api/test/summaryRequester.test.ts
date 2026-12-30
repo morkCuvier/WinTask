@@ -7,15 +7,22 @@ import {
 } from '../src/summaryRequester.js';
 
 describe('opencode summary requester', () => {
-  it('builds CLI args with encoded session id and command payload', () => {
-    const args = buildOpenCodeSummaryArgs('ses_abc123');
-    expect(args).toEqual([
+  it('builds CLI args with encoded session id and optional taskId command payload', () => {
+    expect(buildOpenCodeSummaryArgs('ses_abc123')).toEqual([
       'api',
       'post',
       '/api/session/ses_abc123/command',
       '--data',
       '{"name":"wintask-summary","text":""}',
     ]);
+    expect(buildOpenCodeSummaryArgs('ses_abc123', 8)).toEqual([
+      'api',
+      'post',
+      '/api/session/ses_abc123/command',
+      '--data',
+      '{"name":"wintask-summary","text":"taskId=8"}',
+    ]);
+    expect(buildOpenCodeSummaryArgs('ses_abc123', 0)).toEqual(buildOpenCodeSummaryArgs('ses_abc123'));
   });
 
   it('orders CLI candidates from env, npm global exe and PATH fallback', () => {
@@ -41,19 +48,25 @@ describe('opencode summary requester', () => {
       return { code: 0, stdout: '', stderr: '' };
     };
     const result = await requestOpenCodeSummary('ses_ok', {
+      taskId: 12,
       env: { OPENCODE_CLI: 'missing-opencode.exe' },
       runner,
     });
     expect(result).toEqual({ ok: true });
     expect(calls).toHaveLength(2);
     expect(calls[1].command).toBe('opencode.exe');
-    expect(calls[1].args).toEqual(buildOpenCodeSummaryArgs('ses_ok'));
+    expect(calls[1].args).toEqual(buildOpenCodeSummaryArgs('ses_ok', 12));
+    expect(calls[1].args.join(' ')).toContain('taskId=12');
   });
 
   it('returns friendly errors for invalid session id, CLI failures and missing CLI', async () => {
     expect(await requestOpenCodeSummary('bad/id')).toEqual({
       ok: false,
       error: 'OpenCode 会话标识不合法',
+    });
+    expect(await requestOpenCodeSummary('ses_ok', { taskId: 0 })).toEqual({
+      ok: false,
+      error: 'WinTask 任务编号不合法',
     });
 
     const failed = await requestOpenCodeSummary('ses_fail', {

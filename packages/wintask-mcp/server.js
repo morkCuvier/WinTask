@@ -145,6 +145,9 @@ function formatTaskLine(task) {
   if (task.activeDetail) {
     parts.push(`（${task.activeDetail}）`);
   }
+  if (task.startDate) {
+    parts.push(`开始 ${task.startDate}`);
+  }
   if (task.dueDate) {
     parts.push(`截止 ${task.dueDate}`);
   }
@@ -244,6 +247,10 @@ export const TOOLS = [
           enum: ['Low', 'Medium', 'High'],
           description: '优先级，默认 Medium',
         },
+        startDate: {
+          type: ['string', 'null'],
+          description: '起始日期 YYYY-MM-DD（可选，默认当天）',
+        },
         dueDate: { type: ['string', 'null'], description: '截止日期 YYYY-MM-DD（可选）' },
       },
       required: ['title'],
@@ -252,7 +259,7 @@ export const TOOLS = [
   },
   {
     name: 'wintask_update_task',
-    description: '更新 WinTask 任务的标题、描述、状态、优先级或截止日期（只传需要修改的字段）。',
+    description: '更新 WinTask 任务的标题、描述、状态、优先级、起始日期或截止日期（只传需要修改的字段）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -265,6 +272,7 @@ export const TOOLS = [
           description: '任务状态',
         },
         priority: { type: 'string', enum: ['Low', 'Medium', 'High'], description: '优先级' },
+        startDate: { type: ['string', 'null'], description: '起始日期 YYYY-MM-DD' },
         dueDate: { type: ['string', 'null'], description: '截止日期 YYYY-MM-DD' },
       },
       required: ['id'],
@@ -344,6 +352,9 @@ async function callTool(name, rawArgs, context) {
     if (args.priority !== undefined) {
       body.priority = args.priority;
     }
+    if (args.startDate !== undefined) {
+      body.startDate = args.startDate === null ? null : args.startDate;
+    }
     if (args.dueDate !== undefined) {
       body.dueDate = args.dueDate === null ? null : args.dueDate;
     }
@@ -373,6 +384,9 @@ async function callTool(name, rawArgs, context) {
     }
     if (args.priority !== undefined) {
       body.priority = args.priority;
+    }
+    if (args.startDate !== undefined) {
+      body.startDate = args.startDate === null ? null : args.startDate;
     }
     if (args.dueDate !== undefined) {
       body.dueDate = args.dueDate === null ? null : args.dueDate;

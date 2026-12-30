@@ -19,6 +19,7 @@ export function toTaskDto(row: TaskRow): TaskDto {
     status: row.status as TaskStatus,
     previousStatus: row.previousStatus as TaskDto['previousStatus'],
     priority: row.priority as TaskPriority,
+    startDate: row.startDate ?? null,
     dueDate: row.dueDate,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),

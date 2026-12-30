@@ -298,6 +298,15 @@ onUnmounted(() => {
               </template>
             </el-table-column>
 
+            <el-table-column label="起始日期" width="115">
+              <template #default="{ row }">
+                <span v-if="row.startDate" class="due-text">
+                  {{ formatDueDate(row.startDate) }}
+                </span>
+                <span v-else class="due-empty">—</span>
+              </template>
+            </el-table-column>
+
             <el-table-column label="截止日期" width="140">
               <template #default="{ row }">
                 <span v-if="row.dueDate" class="due-text" :class="dueDateClass(row)">

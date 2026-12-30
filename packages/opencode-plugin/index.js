@@ -127,7 +127,30 @@ export function extractGeneratedText(result) {
   return '';
 }
 
-/** 解析模型返回的总结 JSON；允许 Markdown 代码块包裹，字段缺失时返回 null 交给兜底。 */
+/** 规范化单个工作项（标题/实现/方式/涉及文件）；标题与实现至少有一个。 */
+function normalizeSummaryItem(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const title = truncateText(raw.title, 200);
+  const achieved = truncateText(raw.achieved, 800);
+  const how = truncateText(raw.how, 800);
+  if (!title && !achieved) {
+    return null;
+  }
+  const files = Array.isArray(raw.files)
+    ? raw.files
+        .filter((file) => typeof file === 'string' && file.trim())
+        .map((file) => file.trim().slice(0, 300))
+        .slice(0, 30)
+    : [];
+  return { title, achieved, how, files };
+}
+
+/**
+ * 解析模型返回的总结 JSON：支持 items 多工作项格式，也兼容旧的单对象格式；
+ * 允许 Markdown 代码块包裹，没有有效工作项时返回 null 交给兜底。
+ */
 export function parseSummaryJson(text) {
   if (typeof text !== 'string' || !text.trim()) {
     return null;
@@ -154,13 +177,35 @@ export function parseSummaryJson(text) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return null;
   }
-  const title = truncateText(parsed.title, 200);
-  const achieved = truncateText(parsed.achieved, 800);
-  const how = truncateText(parsed.how, 800);
-  if (!title && !achieved && !how) {
+  const rawItems = Array.isArray(parsed.items) ? parsed.items : [parsed];
+  const items = rawItems.map(normalizeSummaryItem).filter(Boolean).slice(0, 20);
+  if (items.length === 0) {
     return null;
   }
-  return { title, achieved, how };
+  return { items };
+}
+
+/** 解析 /wintask-summary 命令参数中的 taskId（支持 "taskId=12"、纯数字 12；无参数返回 undefined）。 */
+export function parseSummaryTaskId(input) {
+  const raw =
+    typeof input === 'string'
+      ? input
+      : input && typeof input === 'object'
+        ? [input.prompt?.text, input.arguments, input.text]
+            .filter((value) => typeof value === 'string')
+            .join(' ')
+        : '';
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  const matched = /(?:^|\s)taskId\s*=\s*(\d{1,10})(?:\s|$)/i.exec(trimmed);
+  const digits = matched ? matched[1] : /^(\d{1,10})$/.exec(trimmed)?.[1];
+  if (!digits) {
+    return undefined;
+  }
+  const value = Number(digits);
+  return Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
 const SESSION_TEXT_LIMIT = 4000;
@@ -250,8 +295,9 @@ export function buildSummaryPrompt({
     tools.length > 0 ? tools.map((item) => `${item.name}×${item.count}`).join('、') : '（无记录）';
   return [
     '请作为任务总结助手，根据下面 OpenCode 整个会话的执行信息，总结整个会话的成果（不要只看最后一轮）。',
+    '如果同一会话完成了多个不同任务/工作项，请按工作项拆分为 items 多项；同一任务的多轮修改合并为一项；只有一个工作项时 items 只放一个元素。',
     '只输出一个 JSON 对象，不要 Markdown 代码块或额外说明，字段如下：',
-    '{"title":"不超过40字的成果标题，说明实现了什么","achieved":"1-3句话说明实现了什么","how":"1-3句话说明如何实现（关键步骤、修改文件、工具）"}',
+    '{"items":[{"title":"不超过40字的成果标题，说明实现了什么","achieved":"1-3句话说明实现了什么","how":"1-3句话说明如何实现（关键步骤、修改文件、工具）","files":["相关文件路径"]}]}',
     sessionTitle ? `会话标题：${sessionTitle}` : '',
     `会话回复摘要（按时间顺序${messageCount ? `，共 ${messageCount} 条` : ''}）：\n${finalText || '（无文本回复）'}`,
     `改动文件：${fileText}`,
@@ -298,9 +344,14 @@ export function buildFallbackSummary(material, sessionTitle, defaultTitle = DEFA
     );
   }
   return {
-    title,
-    achieved,
-    how: howParts.join('；') || '未记录实现细节',
+    items: [
+      {
+        title,
+        achieved,
+        how: howParts.join('；') || '未记录实现细节',
+        files: material.files ?? [],
+      },
+    ],
   };
 }
 
@@ -635,8 +686,8 @@ export function createWintaskPlugin(deps = {}) {
         return project ? `${label} · ${project}` : label;
       }
 
-      // 4) 手动触发的模型总结命令（只有用户执行 /wintask-summary 才会调用模型，不自动执行）。
-      async function summarizeSession(sessionId) {
+      // 4) 手动触发的模型总结命令（只有用户执行 /wintask-summary 或点击 WinTask 按钮才会调用模型，不自动执行）。
+      async function summarizeSession(sessionId, taskId) {
         const state = sessions.get(sessionId);
         let messages = [];
         if (ctx.session && typeof ctx.session.context === 'function') {
@@ -680,28 +731,52 @@ export function createWintaskPlugin(deps = {}) {
             console.error('[wintask] 模型生成会话总结失败，使用摘录兜底', error);
           }
         }
+        const fallback = buildFallbackSummary(
+          material,
+          sessionTitle,
+          state?.title ?? DEFAULT_TITLE,
+        );
         if (!summary) {
-          summary = buildFallbackSummary(material, sessionTitle, state?.title ?? DEFAULT_TITLE);
+          summary = fallback;
         }
 
-        const title =
-          truncateText(summary.title, 60) ??
-          truncateText(sessionTitle, 60) ??
-          state?.title ??
-          DEFAULT_TITLE;
-        const achieved =
-          truncateText(summary.achieved, 800) ?? truncateText(material.finalText, 300) ?? '已完成';
-        const how = truncateText(summary.how, 800) ?? '未记录实现细节';
+        const rawItems =
+          Array.isArray(summary?.items) && summary.items.length > 0
+            ? summary.items
+            : fallback.items;
+        const items = rawItems.slice(0, 20).map((item, index) => {
+          const fallbackTitle =
+            index === 0
+              ? (truncateText(sessionTitle, 60) ?? state?.title ?? DEFAULT_TITLE)
+              : toTaskTitle(item.achieved ?? '', `工作项 ${index + 1}`).slice(0, 60);
+          const title = truncateText(item.title, 60) ?? fallbackTitle;
+          const achieved =
+            truncateText(item.achieved, 800) ?? truncateText(material.finalText, 300) ?? '已完成';
+          const how = truncateText(item.how, 800) ?? '未记录实现细节';
+          const files =
+            Array.isArray(item.files) && item.files.length > 0
+              ? item.files
+              : rawItems.length === 1
+                ? material.files
+                : [];
+          return {
+            title: title.slice(0, 200),
+            achieved: achieved.slice(0, 2000),
+            how: how.slice(0, 2000),
+            files: files.slice(0, 30),
+          };
+        });
+        if (items.length === 0) {
+          return;
+        }
 
-        // 每次手动总结追加一条工作内容记录（结构化字段），并同步任务标题与最新描述。
+        // 每次手动总结按工作项追加工作内容记录；taskId 指定时写回当前任务，否则写回会话主任务。
         const result = await call(
           'POST',
           `/api/bridge/opencode/sessions/${encodeSession(sessionId)}/summary`,
           {
-            title: title.slice(0, 200),
-            achieved: achieved.slice(0, 2000),
-            how: how.slice(0, 2000),
-            files: material.files,
+            ...(taskId ? { taskId } : {}),
+            items,
             tools: material.tools.map((item) => `${item.name}×${item.count}`),
           },
         );
@@ -709,7 +784,7 @@ export function createWintaskPlugin(deps = {}) {
           throw new Error(`写入 WinTask 总结失败：${result.error}`);
         }
         if (state) {
-          state.title = title;
+          state.title = items[0].title;
         }
         return result.data;
       }
@@ -721,11 +796,12 @@ export function createWintaskPlugin(deps = {}) {
               name: 'wintask-summary',
               description:
                 '用模型总结当前 OpenCode 会话的成果并写回 WinTask 任务（仅手动执行时调用模型）',
-              execute: async ({ sessionID }) => {
+              execute: async (input) => {
+                const sessionID = input && typeof input === 'object' ? input.sessionID : undefined;
                 if (!sessionID) {
                   return;
                 }
-                await summarizeSession(sessionID);
+                await summarizeSession(sessionID, parseSummaryTaskId(input));
               },
             });
           });

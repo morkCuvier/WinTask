@@ -9,6 +9,7 @@ import {
   getTaskRuns,
   getTaskWorklogs,
   requestTaskSummary,
+  splitTaskWorklog,
   updateTaskWorklog,
 } from '../api/tasks';
 import { formatDueDate } from '../utils/date';
@@ -274,6 +275,33 @@ async function saveWorklog(): Promise<void> {
   }
 }
 
+/** 把一条工作内容记录拆分为独立新任务（新任务继承来源/会话关联并同步两边描述）。 */
+async function splitWorklog(worklog: TaskWorklogDto): Promise<void> {
+  const task = props.task;
+  if (!task) {
+    return;
+  }
+  try {
+    await ElMessageBox.confirm(`将工作内容记录「${worklog.title}」拆分为新任务？`, '拆分任务', {
+      type: 'warning',
+      confirmButtonText: '拆分',
+      cancelButtonText: '取消',
+    });
+  } catch {
+    return;
+  }
+  try {
+    const created = await splitTaskWorklog(task.id, worklog.id);
+    ElMessage.success(`已拆分为新任务 #${created.id}`);
+    emit('changed');
+    await loadAll();
+  } catch (err) {
+    if (!isAbortError(err)) {
+      ElMessage.error(getErrorMessage(err));
+    }
+  }
+}
+
 async function removeWorklog(worklog: TaskWorklogDto): Promise<void> {
   const task = props.task;
   if (!task) {
@@ -314,6 +342,7 @@ async function removeWorklog(worklog: TaskWorklogDto): Promise<void> {
         <StatusTag :status="task.status" />
         <span v-if="task.source === 'opencode'" class="record-source">OpenCode</span>
         <PriorityDot :priority="task.priority" show-label />
+        <span v-if="task.startDate" class="record-due">起始 {{ formatDueDate(task.startDate) }}</span>
         <span v-if="task.dueDate" class="record-due">截止 {{ formatDueDate(task.dueDate) }}</span>
       </div>
       <div v-if="task.description" class="record-current" :title="task.description">
@@ -350,7 +379,7 @@ async function removeWorklog(worklog: TaskWorklogDto): Promise<void> {
     <div v-if="loading && worklogs.length === 0" class="runs-state">加载中…</div>
     <div v-else-if="errorMessage" class="runs-state runs-state--error">{{ errorMessage }}</div>
     <div v-else-if="worklogs.length === 0" class="runs-state">
-      暂无工作内容记录；可在 OpenCode 执行 /wintask-summary 或点击“新增记录”手动填写。
+      暂无工作内容记录；可在 OpenCode 执行 /wintask-summary、点击“生成会话总结”或“新增记录”填写。
     </div>
     <ul v-else class="worklog-list">
       <li v-for="worklog in worklogs" :key="worklog.id" class="worklog-item">
@@ -359,6 +388,15 @@ async function removeWorklog(worklog: TaskWorklogDto): Promise<void> {
           <el-tag size="small" effect="plain">{{ sourceLabels[worklog.source] }}</el-tag>
           <span class="worklog-time">{{ formatTime(worklog.createdAt) }}</span>
           <span class="worklog-actions">
+            <el-button
+              link
+              type="primary"
+              size="small"
+              class="split-worklog-btn"
+              @click="splitWorklog(worklog)"
+            >
+              拆分为新任务
+            </el-button>
             <el-button link type="primary" size="small" @click="openEditWorklog(worklog)">
               编辑
             </el-button>

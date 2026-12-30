@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { check, index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 // SQLite 没有 now()；用毫秒时间戳保持与原有 timestamptz 相同的毫秒精度与严格递增。
 export const nowMs = sql`(cast(unixepoch('subsec') * 1000 as integer))`;
@@ -13,20 +13,23 @@ export const tasks = sqliteTable(
     status: text('status').notNull().default('Todo'),
     previousStatus: text('previous_status'),
     priority: text('priority').notNull().default('Medium'),
+    // 起始日期（YYYY-MM-DD，本地日期）；老数据在迁移中按 created_at 回填。
+    startDate: text('start_date'),
     dueDate: text('due_date'),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().default(nowMs),
     updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().default(nowMs),
     // 任务来源：manual（WinTask 手动创建）或 opencode（由 OpenCode 插件桥接创建/同步）。
     source: text('source').notNull().default('manual'),
-    // OpenCode 会话标识；仅 source='opencode' 时有值。SQLite 唯一索引允许多个 NULL。
+    // OpenCode 会话标识；仅 source='opencode' 时有值。同一会话可关联多条任务（最早一条为主任务）。
     externalId: text('external_id'),
     // 进行中任务的实时状态说明（例如 OpenCode 当前工具/等待确认）。
     activeDetail: text('active_detail'),
   },
   (t) => [
     index('ix_tasks_status').on(t.status),
+    index('ix_tasks_start_date').on(t.startDate),
     index('ix_tasks_due_date').on(t.dueDate),
-    uniqueIndex('ux_tasks_source_external_id').on(t.source, t.externalId),
+    index('ix_tasks_source_external_id').on(t.source, t.externalId),
     check('ck_tasks_title_not_blank', sql`trim(${t.title}) <> ''`),
     check('ck_tasks_title_length', sql`length(${t.title}) <= 200`),
     check(

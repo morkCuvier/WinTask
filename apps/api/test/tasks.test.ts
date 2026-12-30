@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { sql } from 'drizzle-orm';
 import { buildApp } from '../src/server.js';
+import { toLocalDateString } from '../src/date.js';
 import { closeDb, db } from '../src/db/client.js';
 import { runMigrations } from '../src/db/migrate.js';
 
@@ -48,6 +49,7 @@ describe('tasks API', () => {
       status: 'Todo',
       previousStatus: null,
       priority: 'Medium',
+      startDate: toLocalDateString(),
       dueDate: null,
     });
     expect(new Date(body.createdAt).toISOString()).toBe(body.createdAt);
@@ -60,6 +62,7 @@ describe('tasks API', () => {
       description: '先复现',
       status: 'InProgress',
       priority: 'High',
+      startDate: '2026-12-01',
       dueDate: '2026-12-30',
     });
     expect(res.statusCode).toBe(201);
@@ -69,8 +72,48 @@ describe('tasks API', () => {
       status: 'InProgress',
       previousStatus: null,
       priority: 'High',
+      startDate: '2026-12-01',
       dueDate: '2026-12-30',
     });
+  });
+
+  it('validates startDate like dueDate, allows clearing it and updates it with PUT', async () => {
+    const invalid = await createTask({ title: '测试', startDate: '2026-02-31' });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().errors.startDate).toBeTruthy();
+
+    const empty = await createTask({ title: '测试', startDate: '' });
+    expect(empty.statusCode).toBe(400);
+    expect(empty.json().errors.startDate).toBeTruthy();
+
+    const cleared = await createTask({ title: '无起始日期', startDate: null });
+    expect(cleared.statusCode).toBe(201);
+    expect(cleared.json().startDate).toBeNull();
+
+    const created = await createTask({ title: '起始日期更新', startDate: '2026-12-01' });
+    const id = created.json().id as number;
+    expect(created.json().startDate).toBe('2026-12-01');
+
+    const updated = await app.inject({
+      method: 'PUT',
+      url: `/api/tasks/${id}`,
+      payload: {
+        title: '起始日期更新',
+        status: 'Todo',
+        priority: 'Medium',
+        startDate: '2026-12-05',
+      },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().startDate).toBe('2026-12-05');
+
+    const omitted = await app.inject({
+      method: 'PUT',
+      url: `/api/tasks/${id}`,
+      payload: { title: '起始日期更新', status: 'Todo', priority: 'Medium' },
+    });
+    expect(omitted.statusCode).toBe(200);
+    expect(omitted.json().startDate).toBeNull();
   });
 
   it('keeps previousStatus read-only even when the client sends it', async () => {
@@ -357,6 +400,7 @@ describe('tasks API', () => {
     expect(cleared.json()).toMatchObject({
       title: '仅标题',
       description: null,
+      startDate: null,
       dueDate: null,
       priority: 'Medium',
     });

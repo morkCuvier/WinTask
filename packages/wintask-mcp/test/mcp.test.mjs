@@ -25,6 +25,7 @@ const TASK = {
   status: 'Todo',
   previousStatus: null,
   priority: 'High',
+  startDate: '2026-12-20',
   dueDate: '2026-12-31',
   source: 'manual',
   activeDetail: null,
@@ -183,6 +184,7 @@ describe('MCP protocol', () => {
 
     const listed = await call('wintask_list_tasks', { status: 'Todo', limit: 5, q: '待办' });
     assert.match(toolText(listed), /#5 \[待办\] 手动待办/);
+    assert.match(toolText(listed), /开始 2026-12-20/);
     assert.match(toolText(listed), /截止 2026-12-31/);
     assert.match(toolText(listed), /高优先级/);
     assert.equal(requests[0].method, 'GET');
@@ -192,22 +194,33 @@ describe('MCP protocol', () => {
     const created = await call('wintask_create_task', {
       title: '新任务',
       priority: 'Medium',
+      startDate: '2026-12-30',
       dueDate: null,
     });
     assert.equal(toolText(created), '已创建任务 #6：新任务（状态：待办）');
     assert.equal(requests[1].method, 'POST');
     assert.equal(requests[1].url, 'http://127.0.0.1:5999/api/bridge/tasks');
-    assert.deepEqual(requests[1].body, { title: '新任务', priority: 'Medium', dueDate: null });
+    assert.deepEqual(requests[1].body, {
+      title: '新任务',
+      priority: 'Medium',
+      startDate: '2026-12-30',
+      dueDate: null,
+    });
 
     const updated = await call('wintask_update_task', {
       id: 5,
       title: '改名任务',
       status: 'InProgress',
+      startDate: '2026-12-21',
     });
     assert.equal(toolText(updated), '已更新任务 #5：改名任务（状态：进行中）');
     assert.equal(requests[2].method, 'PATCH');
     assert.equal(requests[2].url, 'http://127.0.0.1:5999/api/bridge/tasks/5');
-    assert.deepEqual(requests[2].body, { title: '改名任务', status: 'InProgress' });
+    assert.deepEqual(requests[2].body, {
+      title: '改名任务',
+      status: 'InProgress',
+      startDate: '2026-12-21',
+    });
 
     const completed = await call('wintask_complete_task', { id: 5, summary: '完成了' });
     assert.equal(toolText(completed), '已完成任务 #5：手动待办');

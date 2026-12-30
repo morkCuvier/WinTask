@@ -1,9 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { buildApp } from '../src/server.js';
+import { toLocalDateString } from '../src/date.js';
 import { closeDb, db } from '../src/db/client.js';
+import { tasks } from '../src/db/schema.js';
 import { runMigrations } from '../src/db/migrate.js';
+
+const AUTH = { authorization: 'Bearer test-bridge-token' };
 
 describe('task worklogs API', () => {
   let app: FastifyInstance;
@@ -153,5 +157,125 @@ describe('task worklogs API', () => {
     expect(missingDelete.statusCode).toBe(404);
     const missingList = await app.inject({ method: 'GET', url: '/api/tasks/99999/worklogs' });
     expect(missingList.statusCode).toBe(404);
+  });
+
+  it('splits a worklog into a new related task and resyncs both task descriptions', async () => {
+    const sessionTask = await app.inject({
+      method: 'PUT',
+      url: '/api/bridge/opencode/sessions/ses_split',
+      headers: AUTH,
+      payload: { title: 'OpenCode 任务 · 项目', status: 'Done' },
+    });
+    expect(sessionTask.statusCode).toBe(200);
+    const taskId = sessionTask.json().id as number;
+
+    const first = await app.inject({
+      method: 'POST',
+      url: `/api/tasks/${taskId}/worklogs`,
+      payload: {
+        title: '记录一',
+        achieved: '完成第一项',
+        how: '方式一',
+        files: ['one.ts'],
+      },
+    });
+    const second = await app.inject({
+      method: 'POST',
+      url: `/api/tasks/${taskId}/worklogs`,
+      payload: { title: '记录二', achieved: '完成第二项', how: '方式二' },
+    });
+    expect(first.statusCode).toBe(201);
+    expect(second.statusCode).toBe(201);
+    const firstId = first.json().id as number;
+    const secondId = second.json().id as number;
+
+    // 拆分最新一条：原任务描述回退到剩余最新记录，新任务继承来源/会话/状态/优先级。
+    const split = await app.inject({
+      method: 'POST',
+      url: `/api/tasks/${taskId}/worklogs/${secondId}/split`,
+    });
+    expect(split.statusCode).toBe(201);
+    const newTaskId = split.json().id as number;
+    expect(split.headers.location).toBe(`/api/tasks/${newTaskId}`);
+    expect(split.json()).toMatchObject({
+      id: newTaskId,
+      title: '记录二',
+      description: '实现：完成第二项\n方式：方式二',
+      status: 'Done',
+      previousStatus: null,
+      priority: 'Medium',
+      startDate: toLocalDateString(),
+      dueDate: null,
+      source: 'opencode',
+      activeDetail: null,
+    });
+    const newRow = db
+      .select({ externalId: tasks.externalId })
+      .from(tasks)
+      .where(eq(tasks.id, newTaskId))
+      .limit(1)
+      .get();
+    expect(newRow?.externalId).toBe('ses_split');
+
+    const oldTask = await app.inject({ method: 'GET', url: `/api/tasks/${taskId}` });
+    expect(oldTask.json().description).toBe('实现：完成第一项\n方式：方式一');
+    const oldLogs = await app.inject({ method: 'GET', url: `/api/tasks/${taskId}/worklogs` });
+    expect(oldLogs.json().items.map((item: { id: number }) => item.id)).toEqual([firstId]);
+    const newLogs = await app.inject({ method: 'GET', url: `/api/tasks/${newTaskId}/worklogs` });
+    expect(newLogs.json().items.map((item: { id: number }) => item.id)).toEqual([secondId]);
+    expect(newLogs.json().items[0]).toMatchObject({
+      taskId: newTaskId,
+      title: '记录二',
+      achieved: '完成第二项',
+      source: 'manual',
+    });
+
+    // 拆分手动任务：新任务 source 为 manual，不继承会话标识。
+    const manual = await app.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      payload: { title: '手动任务', priority: 'High' },
+    });
+    const manualId = manual.json().id as number;
+    const manualLog = await app.inject({
+      method: 'POST',
+      url: `/api/tasks/${manualId}/worklogs`,
+      payload: { title: '手动记录', achieved: '手动完成' },
+    });
+    const manualSplit = await app.inject({
+      method: 'POST',
+      url: `/api/tasks/${manualId}/worklogs/${manualLog.json().id}/split`,
+    });
+    expect(manualSplit.statusCode).toBe(201);
+    expect(manualSplit.json()).toMatchObject({
+      title: '手动记录',
+      description: '实现：手动完成',
+      status: 'Todo',
+      priority: 'High',
+      source: 'manual',
+    });
+    const manualNewRow = db
+      .select({ externalId: tasks.externalId })
+      .from(tasks)
+      .where(eq(tasks.id, manualSplit.json().id as number))
+      .limit(1)
+      .get();
+    expect(manualNewRow?.externalId).toBeNull();
+
+    const missingWorklog = await app.inject({
+      method: 'POST',
+      url: `/api/tasks/${taskId}/worklogs/99999/split`,
+    });
+    expect(missingWorklog.statusCode).toBe(404);
+    const crossTask = await app.inject({
+      method: 'POST',
+      url: `/api/tasks/${taskId}/worklogs/${manualLog.json().id}/split`,
+    });
+    expect(crossTask.statusCode).toBe(404);
+    const missingTask = await app.inject({
+      method: 'POST',
+      url: '/api/tasks/99999/worklogs/1/split',
+    });
+    expect(missingTask.statusCode).toBe(404);
   });
 });

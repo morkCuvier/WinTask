@@ -11,6 +11,7 @@ import {
   isOwnLocation,
   parseBridgeInfo,
   parseSummaryJson,
+  parseSummaryTaskId,
   projectNameFrom,
   resolveBridgeFile,
   toTaskTitle,
@@ -236,6 +237,8 @@ describe('plugin helpers', () => {
     assert.match(prompt, /只输出一个 JSON 对象/);
     assert.match(prompt, /租户启停功能/);
     assert.match(prompt, /整个会话/);
+    assert.match(prompt, /按工作项拆分/);
+    assert.match(prompt, /"items":\[/);
     assert.match(prompt, /会话回复摘要（按时间顺序，共 2 条）/);
     assert.doesNotMatch(prompt, /把租户启停字段补齐/);
     assert.doesNotMatch(prompt, /再整理接口文档/);
@@ -243,20 +246,40 @@ describe('plugin helpers', () => {
     assert.match(prompt, /docs\/api\.md/);
 
     assert.deepEqual(
-      parseSummaryJson('```json\n{"title":"补齐字段","achieved":"完成补齐","how":"修改迁移"}\n```'),
-      { title: '补齐字段', achieved: '完成补齐', how: '修改迁移' },
+      parseSummaryJson(
+        '```json\n{"items":[{"title":"补齐字段","achieved":"完成补齐","how":"修改迁移","files":["apps/api/src/db/schema.ts"]},{"title":"整理文档","achieved":"补充接口文档"}]}\n```',
+      ),
+      {
+        items: [
+          {
+            title: '补齐字段',
+            achieved: '完成补齐',
+            how: '修改迁移',
+            files: ['apps/api/src/db/schema.ts'],
+          },
+          { title: '整理文档', achieved: '补充接口文档', how: null, files: [] },
+        ],
+      },
     );
+    // 兼容旧的单对象格式，并归一化为单个工作项。
     assert.deepEqual(
       parseSummaryJson('说明文字 {"title":"标题","achieved":"实现","how":"方式"} 后缀'),
-      { title: '标题', achieved: '实现', how: '方式' },
+      { items: [{ title: '标题', achieved: '实现', how: '方式', files: [] }] },
     );
     assert.equal(parseSummaryJson('不是 JSON'), null);
     assert.equal(parseSummaryJson('{}'), null);
+    assert.equal(parseSummaryJson('{"items":[]}'), null);
     assert.deepEqual(parseSummaryJson('{"title":"只有标题"}'), {
-      title: '只有标题',
-      achieved: null,
-      how: null,
+      items: [{ title: '只有标题', achieved: null, how: null, files: [] }],
     });
+
+    assert.equal(parseSummaryTaskId({ sessionID: 's', prompt: { text: 'taskId=12' } }), 12);
+    assert.equal(parseSummaryTaskId({ prompt: { text: '  taskId = 7 ' } }), 7);
+    assert.equal(parseSummaryTaskId({ arguments: '8' }), 8);
+    assert.equal(parseSummaryTaskId('taskId=3'), 3);
+    assert.equal(parseSummaryTaskId({ prompt: { text: '' } }), undefined);
+    assert.equal(parseSummaryTaskId('无参数'), undefined);
+    assert.equal(parseSummaryTaskId({ prompt: { text: 'taskId=0' } }), undefined);
 
     assert.equal(extractGeneratedText('纯文本'), '纯文本');
     assert.equal(extractGeneratedText({ text: '对象文本' }), '对象文本');
@@ -267,11 +290,17 @@ describe('plugin helpers', () => {
     assert.equal(extractGeneratedText(undefined), '');
 
     const fallback = buildFallbackSummary(material, '租户启停功能', 'OpenCode 会话');
-    assert.equal(fallback.title, '已整理接口文档并补充示例。');
-    assert.match(fallback.achieved, /已补齐字段/);
-    assert.match(fallback.achieved, /已整理接口文档/);
-    assert.match(fallback.how, /修改文件：apps\/api\/src\/db\/schema\.ts/);
-    assert.match(fallback.how, /使用工具：edit×2、shell×1、write×1/);
+    assert.equal(fallback.items.length, 1);
+    assert.equal(fallback.items[0].title, '已整理接口文档并补充示例。');
+    assert.match(fallback.items[0].achieved, /已补齐字段/);
+    assert.match(fallback.items[0].achieved, /已整理接口文档/);
+    assert.match(fallback.items[0].how, /修改文件：apps\/api\/src\/db\/schema\.ts/);
+    assert.match(fallback.items[0].how, /使用工具：edit×2、shell×1、write×1/);
+    assert.deepEqual(fallback.items[0].files, [
+      'apps/api/src/db/schema.ts',
+      'apps/api/drizzle/0002.sql',
+      'docs/api.md',
+    ]);
   });
 });
 
@@ -419,7 +448,7 @@ describe('plugin runtime', () => {
           ],
         },
         generate: {
-          text: '```json\n{"title":"补齐租户启停字段","achieved":"补齐数据库字段并验证","how":"修改迁移与接口，运行测试"}\n```',
+          text: '```json\n{"items":[{"title":"补齐租户启停字段","achieved":"补齐数据库字段并验证","how":"修改迁移与接口，运行测试","files":["apps/api/src/db/schema.ts"]},{"title":"整理接口文档","achieved":"补充接口文档与示例","how":"更新 README","files":["README.md"]}]}\n```',
         },
       },
     );
@@ -431,14 +460,33 @@ describe('plugin runtime', () => {
       ['wintask-summary'],
     );
     assert.equal(generatedPrompts.length, 0);
-    await commands[0].execute({ sessionID: 'ses_cmd' });
 
+    // 直接输入 /wintask-summary（无参数）：不传 taskId，写回会话主任务。
+    await commands[0].execute({ sessionID: 'ses_cmd', prompt: { text: '' } });
     assert.equal(generatedPrompts.length, 1);
     assert.equal(generatedPrompts[0].sessionID, 'ses_cmd');
     assert.match(generatedPrompts[0].prompt, /会话回复摘要/);
+    assert.match(generatedPrompts[0].prompt, /按工作项拆分/);
     assert.match(generatedPrompts[0].prompt, /apps\/api\/src\/db\/schema\.ts/);
     assert.doesNotMatch(generatedPrompts[0].prompt, /请把租户启停字段补齐并测试/);
 
+    const firstBody = {
+      items: [
+        {
+          title: '补齐租户启停字段',
+          achieved: '补齐数据库字段并验证',
+          how: '修改迁移与接口，运行测试',
+          files: ['apps/api/src/db/schema.ts'],
+        },
+        {
+          title: '整理接口文档',
+          achieved: '补充接口文档与示例',
+          how: '更新 README',
+          files: ['README.md'],
+        },
+      ],
+      tools: ['edit×1', 'shell×1'],
+    };
     assert.equal(requests.length, 1);
     assert.equal(requests[0].method, 'POST');
     assert.equal(
@@ -446,13 +494,13 @@ describe('plugin runtime', () => {
       'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_cmd/summary',
     );
     assert.equal(requests[0].authorization, 'Bearer test-token-123');
-    assert.deepEqual(requests[0].body, {
-      title: '补齐租户启停字段',
-      achieved: '补齐数据库字段并验证',
-      how: '修改迁移与接口，运行测试',
-      files: ['apps/api/src/db/schema.ts', 'apps/api/drizzle/0002.sql'],
-      tools: ['edit×1', 'shell×1'],
-    });
+    assert.deepEqual(requests[0].body, firstBody);
+    assert.equal('taskId' in requests[0].body, false);
+
+    // 通过 WinTask 按钮触发（带 taskId=8）：第一项写回指定任务。
+    await commands[0].execute({ sessionID: 'ses_cmd', prompt: { text: 'taskId=8' } });
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[1].body, { taskId: 8, ...firstBody });
     cleanup?.();
   });
 
@@ -485,10 +533,12 @@ describe('plugin runtime', () => {
 
     assert.equal(generatedPrompts.length, 1);
     assert.equal(requests.length, 1);
-    assert.equal(requests[0].body.title, '已修复登录问题');
-    assert.match(requests[0].body.achieved, /已修复登录问题/);
-    assert.match(requests[0].body.how, /修改文件：apps\/api\/src\/routes\/auth\.ts/);
-    assert.deepEqual(requests[0].body.files, ['apps/api/src/routes/auth.ts']);
+    assert.equal(requests[0].body.taskId, undefined);
+    assert.equal(requests[0].body.items.length, 1);
+    assert.equal(requests[0].body.items[0].title, '已修复登录问题');
+    assert.match(requests[0].body.items[0].achieved, /已修复登录问题/);
+    assert.match(requests[0].body.items[0].how, /修改文件：apps\/api\/src\/routes\/auth\.ts/);
+    assert.deepEqual(requests[0].body.items[0].files, ['apps/api/src/routes/auth.ts']);
     assert.deepEqual(requests[0].body.tools, []);
     cleanup?.();
   });

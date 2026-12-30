@@ -71,7 +71,7 @@ describe('POST /api/tasks/:id/request-summary', () => {
     });
     expect(accepted.statusCode).toBe(202);
     expect(accepted.json()).toEqual({ accepted: true });
-    expect(mockedRequest).toHaveBeenCalledWith('ses_req');
+    expect(mockedRequest).toHaveBeenCalledWith('ses_req', { taskId: opencodeId });
 
     mockedRequest.mockResolvedValueOnce({ ok: false, error: '未找到 OpenCode CLI' });
     const failed = await app.inject({

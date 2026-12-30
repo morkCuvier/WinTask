@@ -73,6 +73,7 @@ export const taskDtoSchema = z.object({
   status: taskStatusSchema,
   previousStatus: previousStatusSchema,
   priority: taskPrioritySchema,
+  startDate: dueDateValueSchema.nullable(),
   dueDate: dueDateValueSchema.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -107,6 +108,7 @@ export const createTaskRequestSchema = z.object({
   description: descriptionSchema,
   status: taskStatusSchema.default('Todo'),
   priority: taskPrioritySchema.default('Medium'),
+  startDate: dueDateSchema,
   dueDate: dueDateSchema,
 });
 export type CreateTaskRequest = z.input<typeof createTaskRequestSchema>;
@@ -116,6 +118,7 @@ export const updateTaskRequestSchema = z.object({
   description: descriptionSchema,
   status: taskStatusSchema,
   priority: taskPrioritySchema,
+  startDate: dueDateSchema,
   dueDate: dueDateSchema,
 });
 export type UpdateTaskRequest = z.input<typeof updateTaskRequestSchema>;

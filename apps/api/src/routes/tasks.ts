@@ -11,6 +11,7 @@ import {
   updateTaskRequestSchema,
   updateTaskStatusRequestSchema,
 } from '@wintask/shared';
+import { toLocalDateString } from '../date.js';
 import { db } from '../db/client.js';
 import { nowMs, taskRuns, tasks } from '../db/schema.js';
 import { HttpError } from '../errors.js';
@@ -119,6 +120,8 @@ export async function taskRoutes(app: FastifyInstance) {
           description,
           status: body.status,
           priority: body.priority,
+          // 新建未显式传起始日期时默认当天；显式传 null 表示清空。
+          startDate: body.startDate === undefined ? toLocalDateString() : body.startDate,
           dueDate: body.dueDate ?? null,
           previousStatus: null,
         })
@@ -162,6 +165,7 @@ export async function taskRoutes(app: FastifyInstance) {
               title: body.title,
               description: body.description?.trim() || null,
               priority: body.priority,
+              startDate: body.startDate ?? null,
               dueDate: body.dueDate ?? null,
               status: body.status,
               previousStatus: nextPreviousStatus(
@@ -265,7 +269,8 @@ export async function taskRoutes(app: FastifyInstance) {
       if (row.source !== 'opencode' || !row.externalId) {
         throw new HttpError(400, '仅 OpenCode 任务支持请求会话总结');
       }
-      const result = await requestOpenCodeSummary(row.externalId);
+      // 传入当前任务编号：同会话拆出的任务也能把总结写回自己，而不是固定写回主任务。
+      const result = await requestOpenCodeSummary(row.externalId, { taskId: row.id });
       if (!result.ok) {
         throw new HttpError(502, result.error);
       }

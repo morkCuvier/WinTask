@@ -9,7 +9,7 @@ import type {
 } from '@wintask/shared';
 import { ApiError, getErrorMessage, isAbortError } from '../api/client';
 import { createTask, updateTask } from '../api/tasks';
-import { isValidDateString } from '../utils/date';
+import { isValidDateString, todayLocal } from '../utils/date';
 
 const visible = defineModel<boolean>({ required: true });
 const props = defineProps<{
@@ -26,6 +26,7 @@ interface TaskForm {
   description: string;
   status: TaskStatus;
   priority: TaskPriority;
+  startDate: string;
   dueDate: string;
 }
 
@@ -34,6 +35,7 @@ const form = reactive<TaskForm>({
   description: '',
   status: 'Todo',
   priority: 'Medium',
+  startDate: todayLocal(),
   dueDate: '',
 });
 
@@ -43,12 +45,21 @@ const isSaving = ref(false);
 
 const isEdit = computed(() => props.task !== null);
 const topError = computed(() => formError.value ?? fieldErrors.value._root?.[0] ?? null);
+// 编辑无描述的 OpenCode 任务时提示可去「记录」生成会话总结或手动填写。
+const showDescriptionHint = computed(
+  () =>
+    isEdit.value &&
+    props.task?.source === 'opencode' &&
+    !props.task?.description &&
+    !form.description.trim(),
+);
 
 function resetForm(): void {
   form.title = props.task?.title ?? '';
   form.description = props.task?.description ?? '';
   form.status = props.task?.status ?? 'Todo';
   form.priority = props.task?.priority ?? 'Medium';
+  form.startDate = props.task ? (props.task.startDate ?? '') : todayLocal();
   form.dueDate = props.task?.dueDate ?? '';
   fieldErrors.value = {};
   formError.value = null;
@@ -78,6 +89,11 @@ function validate(): boolean {
     errors.description = ['描述不能超过 2000 字'];
   }
 
+  const startDate = (form.startDate ?? '').trim();
+  if (startDate && !isValidDateString(startDate)) {
+    errors.startDate = ['起始日期不是有效的日期'];
+  }
+
   const dueDate = (form.dueDate ?? '').trim();
   if (dueDate && !isValidDateString(dueDate)) {
     errors.dueDate = ['截止日期不是有效的日期'];
@@ -100,6 +116,7 @@ async function submit(): Promise<void> {
     description: form.description.trim() || null,
     status: form.status,
     priority: form.priority,
+    startDate: (form.startDate ?? '').trim() || null,
     dueDate: (form.dueDate ?? '').trim() || null,
   };
 
@@ -150,6 +167,10 @@ function onTitleEnter(event: KeyboardEvent): void {
   }
 }
 
+function onStartDateChange(value: string | number | Date | null): void {
+  form.startDate = typeof value === 'string' ? value : '';
+}
+
 function onDueDateChange(value: string | number | Date | null): void {
   form.dueDate = typeof value === 'string' ? value : '';
 }
@@ -193,6 +214,9 @@ function onDueDateChange(value: string | number | Date | null): void {
             :disabled="isSaving"
             @keydown.ctrl.enter.prevent="submit"
           />
+          <div v-if="showDescriptionHint" class="description-hint">
+            暂无工作内容：可在「记录」中点击“生成会话总结”，或在这里手动填写描述。
+          </div>
         </el-form-item>
 
         <div class="form-row">
@@ -213,19 +237,35 @@ function onDueDateChange(value: string | number | Date | null): void {
           </el-form-item>
         </div>
 
-        <el-form-item label="截止日期" :error="fieldErrors.dueDate?.[0]">
-          <el-date-picker
-            :model-value="form.dueDate"
-            type="date"
-            value-format="YYYY-MM-DD"
-            format="YYYY-MM-DD"
-            placeholder="选择截止日期（可选）"
-            clearable
-            :disabled="isSaving"
-            class="date-picker"
-            @update:model-value="onDueDateChange"
-          />
-        </el-form-item>
+        <div class="form-row">
+          <el-form-item label="起始日期" :error="fieldErrors.startDate?.[0]">
+            <el-date-picker
+              :model-value="form.startDate"
+              type="date"
+              value-format="YYYY-MM-DD"
+              format="YYYY-MM-DD"
+              placeholder="选择起始日期"
+              clearable
+              :disabled="isSaving"
+              class="date-picker"
+              @update:model-value="onStartDateChange"
+            />
+          </el-form-item>
+
+          <el-form-item label="截止日期" :error="fieldErrors.dueDate?.[0]">
+            <el-date-picker
+              :model-value="form.dueDate"
+              type="date"
+              value-format="YYYY-MM-DD"
+              format="YYYY-MM-DD"
+              placeholder="选择截止日期（可选）"
+              clearable
+              :disabled="isSaving"
+              class="date-picker"
+              @update:model-value="onDueDateChange"
+            />
+          </el-form-item>
+        </div>
       </el-form>
     </form>
 
@@ -271,6 +311,13 @@ function onDueDateChange(value: string | number | Date | null): void {
 
 .date-picker {
   width: 100%;
+}
+
+.description-hint {
+  margin-top: 4px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .dialog-footer {

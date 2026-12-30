@@ -21,13 +21,15 @@ export function isValidSessionId(sessionId: string): boolean {
   return /^[A-Za-z0-9_-]{1,200}$/.test(sessionId);
 }
 
-export function buildOpenCodeSummaryArgs(sessionId: string): string[] {
+/** 构造 OpenCode CLI 参数；taskId 通过命令 text（即命令参数）传给插件，用于把总结写回当前任务。 */
+export function buildOpenCodeSummaryArgs(sessionId: string, taskId?: number): string[] {
+  const text = Number.isInteger(taskId) && (taskId as number) > 0 ? `taskId=${taskId}` : '';
   return [
     'api',
     'post',
     `/api/session/${encodeURIComponent(sessionId)}/command`,
     '--data',
-    JSON.stringify({ name: OPENCODE_SUMMARY_COMMAND, text: '' }),
+    JSON.stringify({ name: OPENCODE_SUMMARY_COMMAND, text }),
   ];
 }
 
@@ -90,14 +92,20 @@ function defaultRunner(command: string, args: string[]): Promise<CommandResult> 
 /** 请求 OpenCode 对指定会话执行整会话总结命令；只触发，不等待模型生成完成。 */
 export async function requestOpenCodeSummary(
   sessionId: string,
-  options: { env?: NodeJS.ProcessEnv; runner?: CommandRunner } = {},
+  options: { taskId?: number; env?: NodeJS.ProcessEnv; runner?: CommandRunner } = {},
 ): Promise<RequestSummaryResult> {
   if (!isValidSessionId(sessionId)) {
     return { ok: false, error: 'OpenCode 会话标识不合法' };
   }
+  if (
+    options.taskId !== undefined &&
+    (!Number.isInteger(options.taskId) || options.taskId < 1)
+  ) {
+    return { ok: false, error: 'WinTask 任务编号不合法' };
+  }
   const env = options.env ?? process.env;
   const runner = options.runner ?? defaultRunner;
-  const args = buildOpenCodeSummaryArgs(sessionId);
+  const args = buildOpenCodeSummaryArgs(sessionId, options.taskId);
   let lastError = '';
 
   for (const candidate of openCodeCliCandidates(env)) {

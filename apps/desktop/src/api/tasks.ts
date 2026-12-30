@@ -112,6 +112,10 @@ export function deleteTaskWorklog(id: number, worklogId: number): Promise<void> 
   return request<void>(`/api/tasks/${id}/worklogs/${worklogId}`, { method: 'DELETE' });
 }
 
+export function splitTaskWorklog(id: number, worklogId: number): Promise<TaskDto> {
+  return request<TaskDto>(`/api/tasks/${id}/worklogs/${worklogId}/split`, { method: 'POST' });
+}
+
 export function requestTaskSummary(id: number): Promise<{ accepted: true }> {
   return request<{ accepted: true }>(`/api/tasks/${id}/request-summary`, { method: 'POST' });
 }

@@ -4,14 +4,16 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import {
   createTaskWorklogRequestSchema,
+  taskDtoSchema,
   taskWorklogDtoSchema,
   taskWorklogListResponseSchema,
   updateTaskWorklogRequestSchema,
 } from '@wintask/shared';
+import { toLocalDateString } from '../date.js';
 import { db } from '../db/client.js';
 import { taskWorklogs, tasks } from '../db/schema.js';
 import { HttpError } from '../errors.js';
-import { toTaskWorklogDto } from '../mappers.js';
+import { toTaskDto, toTaskWorklogDto } from '../mappers.js';
 import { encodeStringArray, worklogDescription } from '../worklogs.js';
 
 const taskParamsSchema = z.object({
@@ -208,6 +210,70 @@ export async function worklogRoutes(app: FastifyInstance) {
         { behavior: 'immediate' },
       );
       return reply.code(204).send();
+    },
+  );
+
+  server.post(
+    '/tasks/:id/worklogs/:worklogId/split',
+    {
+      schema: {
+        params: worklogParamsSchema,
+        response: { 201: taskDtoSchema },
+      },
+    },
+    async (request, reply) => {
+      const { id, worklogId } = request.params;
+      const created = db.transaction(
+        (tx) => {
+          const task = tx.select().from(tasks).where(eq(tasks.id, id)).limit(1).get();
+          if (!task) {
+            throw new HttpError(404, '任务不存在');
+          }
+          const worklog = tx
+            .select()
+            .from(taskWorklogs)
+            .where(and(eq(taskWorklogs.id, worklogId), eq(taskWorklogs.taskId, id)))
+            .limit(1)
+            .get();
+          if (!worklog) {
+            throw new HttpError(404, '记录不存在');
+          }
+          const now = new Date();
+          // 拆分出的新任务继承来源、会话关联、状态与优先级，便于同会话继续总结或定位。
+          const newTask = tx
+            .insert(tasks)
+            .values({
+              title: worklog.title,
+              description: worklogDescription(worklog.achieved, worklog.how),
+              status: task.status,
+              previousStatus: null,
+              priority: task.priority,
+              startDate: toLocalDateString(now),
+              dueDate: null,
+              source: task.source,
+              externalId: task.externalId,
+              activeDetail: null,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .returning()
+            .get();
+          if (!newTask) {
+            throw new HttpError(500, '服务器内部错误');
+          }
+          // 移动该工作内容记录到新任务，两条任务的描述都按各自最新记录重新同步。
+          tx.update(taskWorklogs)
+            .set({ taskId: newTask.id, updatedAt: now })
+            .where(eq(taskWorklogs.id, worklog.id))
+            .run();
+          refreshTaskDescription(tx, id, now);
+          refreshTaskDescription(tx, newTask.id, now);
+          return tx.select().from(tasks).where(eq(tasks.id, newTask.id)).limit(1).get() ?? newTask;
+        },
+        { behavior: 'immediate' },
+      );
+      reply.code(201).header('Location', `/api/tasks/${created.id}`);
+      return toTaskDto(created);
     },
   );
 }
