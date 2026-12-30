@@ -428,8 +428,10 @@ describe('plugin runtime', () => {
     assert.equal(requests[0].authorization, 'Bearer test-token-123');
     assert.deepEqual(requests[0].body, {
       title: '补齐租户启停字段',
-      description: '实现：补齐数据库字段并验证\n方式：修改迁移与接口，运行测试',
-      summary: '实现：补齐数据库字段并验证\n方式：修改迁移与接口，运行测试',
+      achieved: '补齐数据库字段并验证',
+      how: '修改迁移与接口，运行测试',
+      files: ['apps/api/src/db/schema.ts', 'apps/api/drizzle/0002.sql'],
+      tools: ['edit×1', 'shell×1'],
     });
     cleanup?.();
   });
@@ -464,9 +466,10 @@ describe('plugin runtime', () => {
     assert.equal(generatedPrompts.length, 1);
     assert.equal(requests.length, 1);
     assert.equal(requests[0].body.title, '已修复登录问题');
-    assert.match(requests[0].body.description, /^实现：/);
-    assert.match(requests[0].body.description, /方式：修改文件：apps\/api\/src\/routes\/auth\.ts/);
-    assert.equal(requests[0].body.summary, requests[0].body.description);
+    assert.match(requests[0].body.achieved, /已修复登录问题/);
+    assert.match(requests[0].body.how, /修改文件：apps\/api\/src\/routes\/auth\.ts/);
+    assert.deepEqual(requests[0].body.files, ['apps/api/src/routes/auth.ts']);
+    assert.deepEqual(requests[0].body.tools, []);
     cleanup?.();
   });
 
@@ -527,7 +530,11 @@ describe('plugin runtime', () => {
       { sessionID: 'ses_9' },
     );
     assert.equal(requests[3].url, 'http://127.0.0.1:5999/api/bridge/tasks/5/complete');
-    assert.deepEqual(requests[3].body, { summary: '已修复并通过测试', sessionId: 'ses_9' });
+    assert.deepEqual(requests[3].body, {
+      summary: '已修复并通过测试',
+      sessionId: 'ses_9',
+      source: 'opencode-tool',
+    });
     assert.match(completed.content, /已完成任务 #5/);
     cleanup?.();
   });

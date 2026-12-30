@@ -213,7 +213,11 @@ describe('MCP protocol', () => {
     assert.equal(toolText(completed), '已完成任务 #5：手动待办');
     assert.equal(requests[3].method, 'POST');
     assert.equal(requests[3].url, 'http://127.0.0.1:5999/api/bridge/tasks/5/complete');
-    assert.deepEqual(requests[3].body, { summary: '完成了', sessionId: 'mcp:claude-code' });
+    assert.deepEqual(requests[3].body, {
+      summary: '完成了',
+      sessionId: 'mcp:claude-code',
+      source: 'mcp',
+    });
 
     const runs = await call('wintask_get_task_runs', { id: 5 });
     const runText = toolText(runs);

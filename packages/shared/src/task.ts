@@ -12,6 +12,51 @@ export const TASK_RUN_STATUSES = ['running', 'succeeded', 'failed', 'interrupted
 export type TaskRunStatus = (typeof TASK_RUN_STATUSES)[number];
 export const taskRunStatusSchema = z.enum(['running', 'succeeded', 'failed', 'interrupted']);
 
+export const TASK_WORKLOG_SOURCES = ['opencode-summary', 'manual', 'mcp', 'opencode-tool'] as const;
+export type TaskWorklogSource = (typeof TASK_WORKLOG_SOURCES)[number];
+export const taskWorklogSourceSchema = z.enum(TASK_WORKLOG_SOURCES);
+
+export const worklogFilesSchema = z
+  .array(z.string().trim().min(1).max(300))
+  .max(30)
+  .default([]);
+
+export const taskWorklogDtoSchema = z.object({
+  id: z.number().int().positive(),
+  taskId: z.number().int().positive(),
+  title: z.string(),
+  achieved: z.string(),
+  how: z.string(),
+  files: z.array(z.string()),
+  tools: z.array(z.string()),
+  source: taskWorklogSourceSchema,
+  sessionId: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type TaskWorklogDto = z.infer<typeof taskWorklogDtoSchema>;
+
+export const taskWorklogListResponseSchema = z.object({
+  items: z.array(taskWorklogDtoSchema),
+});
+export type TaskWorklogListResponse = z.infer<typeof taskWorklogListResponseSchema>;
+
+export const createTaskWorklogRequestSchema = z.object({
+  title: z.string().trim().min(1, '记录标题不能为空').max(200, '记录标题不能超过 200 字'),
+  achieved: z.string().trim().min(1, '请填写实现了什么').max(2000, '实现内容不能超过 2000 字'),
+  how: z.string().trim().max(2000, '实现方式不能超过 2000 字').optional().default(''),
+  files: worklogFilesSchema.optional().default([]),
+});
+export type CreateTaskWorklogRequest = z.input<typeof createTaskWorklogRequestSchema>;
+
+export const updateTaskWorklogRequestSchema = z.object({
+  title: z.string().trim().min(1, '记录标题不能为空').max(200, '记录标题不能超过 200 字').optional(),
+  achieved: z.string().trim().min(1, '请填写实现了什么').max(2000, '实现内容不能超过 2000 字').optional(),
+  how: z.string().trim().max(2000, '实现方式不能超过 2000 字').optional(),
+  files: worklogFilesSchema.optional(),
+});
+export type UpdateTaskWorklogRequest = z.input<typeof updateTaskWorklogRequestSchema>;
+
 export const TASK_PRIORITIES = ['Low', 'Medium', 'High'] as const;
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 export const taskPrioritySchema = z.enum(['Low', 'Medium', 'High']);

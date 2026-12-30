@@ -5,8 +5,11 @@ import type {
   TaskRunStatus,
   TaskSource,
   TaskStatus,
+  TaskWorklogDto,
+  TaskWorklogSource,
 } from '@wintask/shared';
-import type { TaskRow, TaskRunRow } from './db/schema.js';
+import type { TaskRow, TaskRunRow, TaskWorklogRow } from './db/schema.js';
+import { parseStringArray } from './worklogs.js';
 
 export function toTaskDto(row: TaskRow): TaskDto {
   return {
@@ -33,5 +36,21 @@ export function toTaskRunDto(row: TaskRunRow): TaskRunDto {
     summary: row.summary,
     startedAt: row.startedAt.toISOString(),
     endedAt: row.endedAt ? row.endedAt.toISOString() : null,
+  };
+}
+
+export function toTaskWorklogDto(row: TaskWorklogRow): TaskWorklogDto {
+  return {
+    id: row.id,
+    taskId: row.taskId,
+    title: row.title,
+    achieved: row.achieved,
+    how: row.how,
+    files: parseStringArray(row.filesJson),
+    tools: parseStringArray(row.toolsJson),
+    source: row.source as TaskWorklogSource,
+    sessionId: row.sessionId,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
   };
 }

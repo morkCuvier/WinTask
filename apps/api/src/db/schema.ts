@@ -64,5 +64,36 @@ export const taskRuns = sqliteTable(
   ],
 );
 
+export const taskWorklogs = sqliteTable(
+  'task_worklogs',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    taskId: integer('task_id')
+      .notNull()
+      .references(() => tasks.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    achieved: text('achieved').notNull(),
+    how: text('how').notNull().default(''),
+    // SQLite 以 JSON 字符串保存字符串数组，DTO 层解析为 string[]。
+    filesJson: text('files_json').notNull().default('[]'),
+    toolsJson: text('tools_json').notNull().default('[]'),
+    source: text('source').notNull().default('manual'),
+    sessionId: text('session_id'),
+    createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().default(nowMs),
+    updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().default(nowMs),
+  },
+  (t) => [
+    index('ix_task_worklogs_task_id').on(t.taskId),
+    check(
+      'ck_task_worklogs_source',
+      sql`${t.source} in ('opencode-summary','manual','mcp','opencode-tool')`,
+    ),
+    check('ck_task_worklogs_title_length', sql`length(${t.title}) <= 200`),
+    check('ck_task_worklogs_achieved_length', sql`length(${t.achieved}) <= 2000`),
+    check('ck_task_worklogs_how_length', sql`length(${t.how}) <= 2000`),
+  ],
+);
+
 export type TaskRow = typeof tasks.$inferSelect;
 export type TaskRunRow = typeof taskRuns.$inferSelect;
+export type TaskWorklogRow = typeof taskWorklogs.$inferSelect;

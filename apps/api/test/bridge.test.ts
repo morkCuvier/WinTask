@@ -206,7 +206,7 @@ describe('opencode bridge API', () => {
     expect(runs.json().items[0]).toMatchObject({ status: 'succeeded', sessionId: 'ses_dup' });
   });
 
-  it('applies a user-triggered summary to the session task and latest run', async () => {
+  it('applies a user-triggered summary as a worklog record and updates the session task', async () => {
     const started = await startRun('ses_sum', {
       runId: 'run-sum',
       title: 'OpenCode 执行中 · WinTask',
@@ -226,6 +226,8 @@ describe('opencode bridge API', () => {
       status: 'Done',
       source: 'opencode',
     });
+    const worklogsBefore = await app.inject({ method: 'GET', url: '/api/tasks/1/worklogs' });
+    expect(worklogsBefore.json().items).toHaveLength(0);
 
     const summary = await app.inject({
       method: 'POST',
@@ -233,36 +235,48 @@ describe('opencode bridge API', () => {
       headers: AUTH,
       payload: {
         title: '补齐租户启停字段',
-        description: '实现：补齐租户启停数据库字段并验证\n方式：修改迁移与接口，运行测试',
-        summary: '补齐字段并通过验证',
+        achieved: '补齐租户启停数据库字段并验证',
+        how: '修改迁移与接口，运行测试',
+        files: ['apps/api/src/db/schema.ts', 'apps/api/drizzle/0002.sql'],
+        tools: ['edit×2', 'shell×1'],
       },
     });
     expect(summary.statusCode).toBe(200);
     expect(summary.json()).toMatchObject({
-      runId: 1,
       task: {
         id: 1,
         title: '补齐租户启停字段',
         description: '实现：补齐租户启停数据库字段并验证\n方式：修改迁移与接口，运行测试',
         status: 'Done',
       },
+      worklog: {
+        taskId: 1,
+        title: '补齐租户启停字段',
+        achieved: '补齐租户启停数据库字段并验证',
+        how: '修改迁移与接口，运行测试',
+        files: ['apps/api/src/db/schema.ts', 'apps/api/drizzle/0002.sql'],
+        tools: ['edit×2', 'shell×1'],
+        source: 'opencode-summary',
+        sessionId: 'ses_sum',
+      },
     });
 
-    const runs = await getRuns(1);
-    expect(runs.json().items[0]).toMatchObject({ status: 'succeeded', summary: '补齐字段并通过验证' });
+    const worklogs = await app.inject({ method: 'GET', url: '/api/tasks/1/worklogs' });
+    expect(worklogs.json().items).toHaveLength(1);
+    expect(worklogs.json().items[0].achieved).toBe('补齐租户启停数据库字段并验证');
 
     const missing = await app.inject({
       method: 'POST',
       url: '/api/bridge/opencode/sessions/ses_missing/summary',
       headers: AUTH,
-      payload: { title: '不存在的会话' },
+      payload: { title: '不存在的会话', achieved: '实现' },
     });
     expect(missing.statusCode).toBe(404);
     const invalid = await app.inject({
       method: 'POST',
       url: '/api/bridge/opencode/sessions/ses_sum/summary',
       headers: AUTH,
-      payload: { title: '   ' },
+      payload: { title: '   ', achieved: '实现' },
     });
     expect(invalid.statusCode).toBe(400);
   });
@@ -330,7 +344,7 @@ describe('opencode bridge API', () => {
       method: 'POST',
       url: `/api/bridge/tasks/${manualId}/complete`,
       headers: AUTH,
-      payload: { summary: '已修复', sessionId: 'ses_tool' },
+      payload: { summary: '已修复', sessionId: 'ses_tool', source: 'mcp' },
     });
     expect(completed.statusCode).toBe(200);
     expect(completed.json()).toMatchObject({
@@ -338,6 +352,18 @@ describe('opencode bridge API', () => {
       status: 'Done',
       previousStatus: 'InProgress',
       activeDetail: null,
+      description: '实现：已修复',
+    });
+    const worklogs = await app.inject({
+      method: 'GET',
+      url: `/api/tasks/${manualId}/worklogs`,
+    });
+    expect(worklogs.json().items).toHaveLength(1);
+    expect(worklogs.json().items[0]).toMatchObject({
+      title: '手动待办',
+      achieved: '已修复',
+      source: 'mcp',
+      sessionId: 'ses_tool',
     });
 
     const completedAgain = await app.inject({
@@ -347,6 +373,11 @@ describe('opencode bridge API', () => {
       payload: { summary: '重复调用' },
     });
     expect(completedAgain.statusCode).toBe(200);
+    const worklogsAgain = await app.inject({
+      method: 'GET',
+      url: `/api/tasks/${manualId}/worklogs`,
+    });
+    expect(worklogsAgain.json().items).toHaveLength(1);
 
     const runs = await getRuns(manualId);
     expect(runs.json().items).toHaveLength(1);

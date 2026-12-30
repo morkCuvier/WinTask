@@ -7,13 +7,15 @@ import {
   taskRunListResponseSchema,
   taskSourceSchema,
   taskStatusSchema,
+  taskWorklogDtoSchema,
 } from '@wintask/shared';
 import { env } from '../env.js';
 import { db } from '../db/client.js';
-import { taskRuns, tasks, type TaskRow } from '../db/schema.js';
+import { taskRuns, taskWorklogs, tasks, type TaskRow } from '../db/schema.js';
 import { HttpError, problemDetailsBody } from '../errors.js';
-import { toTaskDto, toTaskRunDto } from '../mappers.js';
+import { toTaskDto, toTaskRunDto, toTaskWorklogDto } from '../mappers.js';
 import { nextPreviousStatus } from '../taskStatus.js';
+import { encodeStringArray, worklogDescription } from '../worklogs.js';
 
 const sessionParamsSchema = z.object({ sessionId: z.string().min(1).max(200) });
 const idParamsSchema = z.object({ id: z.coerce.number().int().positive() });
@@ -42,13 +44,15 @@ const runEndBodySchema = z.object({
 
 const sessionSummaryBodySchema = z.object({
   title: z.string().trim().min(1).max(200),
-  description: z.string().trim().max(2000).nullable().optional(),
-  summary: z.string().trim().max(2000).nullable().optional(),
+  achieved: z.string().trim().min(1).max(2000),
+  how: z.string().trim().max(2000).optional().default(''),
+  files: z.array(z.string().trim().min(1).max(300)).max(30).optional().default([]),
+  tools: z.array(z.string().trim().min(1).max(100)).max(30).optional().default([]),
 });
 
 const sessionSummaryResponseSchema = z.object({
   task: taskDtoSchema,
-  runId: z.number().int().positive().nullable(),
+  worklog: taskWorklogDtoSchema,
 });
 
 const runRefSchema = z.object({
@@ -76,6 +80,7 @@ const startTaskBodySchema = z.object({
 const completeTaskBodySchema = z.object({
   summary: z.string().trim().max(2000).optional(),
   sessionId: z.string().trim().max(200).optional(),
+  source: z.enum(['manual', 'mcp', 'opencode-tool']).optional(),
 });
 
 const createBridgeTaskBodySchema = z.object({
@@ -472,37 +477,40 @@ export async function bridgeRoutes(app: FastifyInstance) {
             throw new HttpError(404, '任务不存在');
           }
           const now = new Date();
-          const updates: Partial<typeof tasks.$inferInsert> = {
-            title: body.title,
-            updatedAt: now,
-          };
-          if (body.description !== undefined) {
-            updates.description = cleanText(body.description);
+          const how = body.how ?? '';
+          const worklog = tx
+            .insert(taskWorklogs)
+            .values({
+              taskId: existing.id,
+              title: body.title,
+              achieved: body.achieved,
+              how,
+              filesJson: encodeStringArray(body.files),
+              toolsJson: encodeStringArray(body.tools),
+              source: 'opencode-summary',
+              sessionId,
+              createdAt: now,
+              updatedAt: now,
+            })
+            .returning()
+            .get();
+          if (!worklog) {
+            throw new HttpError(500, '服务器内部错误');
           }
           const updated = tx
             .update(tasks)
-            .set(updates)
+            .set({
+              title: body.title,
+              description: worklogDescription(body.achieved, how),
+              updatedAt: now,
+            })
             .where(eq(tasks.id, existing.id))
             .returning()
             .get();
           if (!updated) {
             throw new HttpError(500, '服务器内部错误');
           }
-
-          const latestRun = tx
-            .select()
-            .from(taskRuns)
-            .where(eq(taskRuns.taskId, existing.id))
-            .orderBy(desc(taskRuns.id))
-            .limit(1)
-            .get();
-          if (latestRun && body.summary !== undefined) {
-            tx.update(taskRuns)
-              .set({ summary: cleanText(body.summary) })
-              .where(eq(taskRuns.id, latestRun.id))
-              .run();
-          }
-          return { task: toTaskDto(updated), runId: latestRun ? latestRun.id : null };
+          return { task: toTaskDto(updated), worklog: toTaskWorklogDto(worklog) };
         },
         { behavior: 'immediate' },
       );
@@ -750,6 +758,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
             return existing;
           }
           const now = new Date();
+          const summaryText = cleanText(request.body.summary);
           const next = tx
             .update(tasks)
             .set({
@@ -760,6 +769,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
                 'Done',
               ),
               activeDetail: null,
+              ...(summaryText ? { description: worklogDescription(summaryText, '') } : {}),
               updatedAt: now,
             })
             .where(eq(tasks.id, existing.id))
@@ -773,11 +783,27 @@ export async function bridgeRoutes(app: FastifyInstance) {
               taskId: existing.id,
               status: 'succeeded',
               sessionId: cleanText(request.body.sessionId),
-              summary: cleanText(request.body.summary),
+              summary: summaryText,
               startedAt: existing.status === 'InProgress' ? existing.updatedAt : now,
               endedAt: now,
             })
             .run();
+          if (summaryText) {
+            tx.insert(taskWorklogs)
+              .values({
+                taskId: existing.id,
+                title: existing.title.slice(0, 200),
+                achieved: summaryText,
+                how: '',
+                filesJson: '[]',
+                toolsJson: '[]',
+                source: request.body.source ?? 'manual',
+                sessionId: cleanText(request.body.sessionId),
+                createdAt: now,
+                updatedAt: now,
+              })
+              .run();
+          }
           return next;
         },
         { behavior: 'immediate' },

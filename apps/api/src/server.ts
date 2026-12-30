@@ -20,6 +20,7 @@ import { runMigrations } from './db/migrate.js';
 import { bridgeRoutes } from './routes/bridge.js';
 import { healthRoutes } from './routes/health.js';
 import { taskRoutes } from './routes/tasks.js';
+import { worklogRoutes } from './routes/worklogs.js';
 
 const CORS_ORIGINS = [
   'http://tauri.localhost',
@@ -106,6 +107,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   await app.register(healthRoutes, { prefix: '/api' });
   await app.register(taskRoutes, { prefix: '/api' });
+  await app.register(worklogRoutes, { prefix: '/api' });
   await app.register(bridgeRoutes, { prefix: '/api/bridge' });
 
   return app;

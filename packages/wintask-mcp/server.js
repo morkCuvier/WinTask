@@ -402,6 +402,7 @@ async function callTool(name, rawArgs, context) {
     if (context.clientName) {
       body.sessionId = `mcp:${String(context.clientName).slice(0, 190)}`;
     }
+    body.source = 'mcp';
     const result = await call('POST', `/api/bridge/tasks/${id}/complete`, body);
     if (!result.ok) {
       return textResult(`完成任务 #${id} 失败：${result.error}`, true);

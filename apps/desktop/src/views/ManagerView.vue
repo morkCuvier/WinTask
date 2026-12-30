@@ -8,7 +8,7 @@ import ErrorBar from '../components/ErrorBar.vue';
 import PriorityDot from '../components/PriorityDot.vue';
 import StatusTag from '../components/StatusTag.vue';
 import TaskEditDialog from '../components/TaskEditDialog.vue';
-import TaskRunsDialog from '../components/TaskRunsDialog.vue';
+import TaskRecordDialog from '../components/TaskRecordDialog.vue';
 import { useTauriEvent, type TasksChangedPayload } from '../composables/useTasksChanged';
 import { useManagerStore } from '../stores/managerStore';
 import { formatDueDate, isDueSoon, isOverdue } from '../utils/date';
@@ -97,6 +97,10 @@ function onRowClick(row: unknown): void {
 function openRuns(row: unknown): void {
   runsTask.value = row as TaskDto;
   runsDialogVisible.value = true;
+}
+
+function onRecordChanged(): void {
+  void store.refresh();
 }
 
 function onToggle(row: unknown): void {
@@ -353,7 +357,11 @@ onUnmounted(() => {
       :task-title="deletingTask?.title ?? ''"
       @confirm="confirmRemove"
     />
-    <TaskRunsDialog v-model="runsDialogVisible" :task="runsTaskCurrent" />
+    <TaskRecordDialog
+      v-model="runsDialogVisible"
+      :task="runsTaskCurrent"
+      @changed="onRecordChanged"
+    />
   </main>
 </template>
 

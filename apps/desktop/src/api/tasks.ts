@@ -1,11 +1,15 @@
 import type {
   CreateTaskRequest,
+  CreateTaskWorklogRequest,
   TaskDto,
   TaskListQuery,
   TaskListResponse,
   TaskRunListResponse,
   TaskStatus,
+  TaskWorklogDto,
+  TaskWorklogListResponse,
   UpdateTaskRequest,
+  UpdateTaskWorklogRequest,
 } from '@wintask/shared';
 import { request } from './client';
 
@@ -72,4 +76,38 @@ export function deleteTask(id: number): Promise<void> {
 
 export function getTaskRuns(id: number, signal?: AbortSignal): Promise<TaskRunListResponse> {
   return request<TaskRunListResponse>(`/api/tasks/${id}/runs`, {}, signal);
+}
+
+export function getTaskWorklogs(
+  id: number,
+  signal?: AbortSignal,
+): Promise<TaskWorklogListResponse> {
+  return request<TaskWorklogListResponse>(`/api/tasks/${id}/worklogs`, {}, signal);
+}
+
+export function createTaskWorklog(
+  id: number,
+  req: CreateTaskWorklogRequest,
+): Promise<TaskWorklogDto> {
+  return request<TaskWorklogDto>(`/api/tasks/${id}/worklogs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+}
+
+export function updateTaskWorklog(
+  id: number,
+  worklogId: number,
+  req: UpdateTaskWorklogRequest,
+): Promise<TaskWorklogDto> {
+  return request<TaskWorklogDto>(`/api/tasks/${id}/worklogs/${worklogId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+}
+
+export function deleteTaskWorklog(id: number, worklogId: number): Promise<void> {
+  return request<void>(`/api/tasks/${id}/worklogs/${worklogId}`, { method: 'DELETE' });
 }

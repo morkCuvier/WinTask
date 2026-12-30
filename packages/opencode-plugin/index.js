@@ -593,6 +593,7 @@ export function createWintaskPlugin(deps = {}) {
                 const result = await call('POST', `/api/bridge/tasks/${id}/complete`, {
                   summary: summary ?? undefined,
                   sessionId,
+                  source: 'opencode-tool',
                 });
                 if (!result.ok) {
                   return toolText(`完成任务 #${id} 失败：${result.error}`);
@@ -667,13 +668,18 @@ export function createWintaskPlugin(deps = {}) {
         const achieved =
           truncateText(summary.achieved, 800) ?? truncateText(material.finalText, 300) ?? '已完成';
         const how = truncateText(summary.how, 800) ?? '未记录实现细节';
-        const description =
-          truncateText(`实现：${achieved}\n方式：${how}`, 2000) ?? `实现：${achieved}`;
 
+        // 每次手动总结追加一条工作内容记录（结构化字段），并同步任务标题与最新描述。
         const result = await call(
           'POST',
           `/api/bridge/opencode/sessions/${encodeSession(sessionId)}/summary`,
-          { title, description, summary: description },
+          {
+            title: title.slice(0, 200),
+            achieved: achieved.slice(0, 2000),
+            how: how.slice(0, 2000),
+            files: material.files,
+            tools: material.tools.map((item) => `${item.name}×${item.count}`),
+          },
         );
         if (!result.ok) {
           throw new Error(`写入 WinTask 总结失败：${result.error}`);
