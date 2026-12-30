@@ -18,3 +18,22 @@ export function nextPreviousStatus(
     ? oldPreviousStatus
     : null;
 }
+
+/**
+ * 实际完成日期规则：非 Done→Done 自动记为当天；
+ * 已完成再次完成保留原日期（历史已完成任务保持 null）；变为非 Done 清空。
+ */
+export function nextCompletedDate(
+  oldStatus: string,
+  newStatus: TaskStatus,
+  oldCompletedDate: string | null,
+  today: string,
+): string | null {
+  if (newStatus !== 'Done') {
+    return null;
+  }
+  if (oldStatus === 'Done') {
+    return oldCompletedDate;
+  }
+  return today;
+}

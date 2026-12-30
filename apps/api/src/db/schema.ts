@@ -15,7 +15,10 @@ export const tasks = sqliteTable(
     priority: text('priority').notNull().default('Medium'),
     // 起始日期（YYYY-MM-DD，本地日期）；老数据在迁移中按 created_at 回填。
     startDate: text('start_date'),
+    // 预计截止日期（YYYY-MM-DD）。
     dueDate: text('due_date'),
+    // 实际完成日期（YYYY-MM-DD）：状态变为 Done 时自动写当天，取消完成清空。
+    completedDate: text('completed_date'),
     createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull().default(nowMs),
     updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull().default(nowMs),
     // 任务来源：manual（WinTask 手动创建）或 opencode（由 OpenCode 插件桥接创建/同步）。

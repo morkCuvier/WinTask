@@ -21,6 +21,7 @@ export function toTaskDto(row: TaskRow): TaskDto {
     priority: row.priority as TaskPriority,
     startDate: row.startDate ?? null,
     dueDate: row.dueDate,
+    completedDate: row.completedDate ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     source: row.source as TaskSource,

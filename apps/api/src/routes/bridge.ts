@@ -22,7 +22,7 @@ import {
 import { HttpError, problemDetailsBody } from '../errors.js';
 import { toTaskDto, toTaskRunDto, toTaskWorklogDto } from '../mappers.js';
 import { applySessionSummary } from '../summaryStore.js';
-import { nextPreviousStatus } from '../taskStatus.js';
+import { nextCompletedDate, nextPreviousStatus } from '../taskStatus.js';
 import { parseStringArray, worklogDescription } from '../worklogs.js';
 
 const sessionParamsSchema = z.object({ sessionId: z.string().min(1).max(200) });
@@ -209,6 +209,7 @@ function upsertOpenCodeSession(sessionId: string, input: z.infer<typeof sessionU
             priority: 'Medium',
             startDate: toLocalDateString(now),
             dueDate: null,
+            completedDate: status === 'Done' ? toLocalDateString(now) : null,
             source: OPENCODE_SOURCE,
             externalId: sessionId,
             project: cleanText(input.project),
@@ -247,6 +248,12 @@ function upsertOpenCodeSession(sessionId: string, input: z.infer<typeof sessionU
           existing.status,
           existing.previousStatus,
           input.status,
+        );
+        updates.completedDate = nextCompletedDate(
+          existing.status,
+          input.status,
+          existing.completedDate,
+          toLocalDateString(now),
         );
         // 离开进行中状态且未显式给出说明时，清空实时说明。
         if (input.status !== 'InProgress' && input.activeDetail === undefined) {
@@ -357,6 +364,12 @@ export async function bridgeRoutes(app: FastifyInstance) {
                     task.status,
                     task.previousStatus,
                     'InProgress',
+                  ),
+                  completedDate: nextCompletedDate(
+                    task.status,
+                    'InProgress',
+                    task.completedDate,
+                    toLocalDateString(now),
                   ),
                   activeDetail: cleanText(body.detail) ?? 'OpenCode 执行中',
                   ...(project ? { project } : {}),
@@ -526,6 +539,12 @@ export async function bridgeRoutes(app: FastifyInstance) {
             .set({
               status: nextStatus,
               previousStatus: nextPreviousStatus(task.status, task.previousStatus, nextStatus),
+              completedDate: nextCompletedDate(
+                task.status,
+                nextStatus,
+                task.completedDate,
+                toLocalDateString(now),
+              ),
               activeDetail: cleanText(body.detail),
               ...(body.title !== undefined ? { title: cleanText(body.title) ?? task.title } : {}),
               ...(body.description !== undefined
@@ -726,6 +745,7 @@ export async function bridgeRoutes(app: FastifyInstance) {
           priority: body.priority ?? 'Medium',
           startDate: body.startDate === undefined ? toLocalDateString(now) : body.startDate,
           dueDate: body.dueDate ?? null,
+          completedDate: (body.status ?? 'Todo') === 'Done' ? toLocalDateString(now) : null,
           source: 'manual',
           activeDetail: null,
           createdAt: now,
@@ -784,6 +804,12 @@ export async function bridgeRoutes(app: FastifyInstance) {
               existing.status,
               existing.previousStatus,
               body.status,
+            );
+            updates.completedDate = nextCompletedDate(
+              existing.status,
+              body.status,
+              existing.completedDate,
+              toLocalDateString(),
             );
             if (body.status !== 'InProgress') {
               updates.activeDetail = null;
@@ -867,6 +893,12 @@ export async function bridgeRoutes(app: FastifyInstance) {
                 existing.previousStatus,
                 'InProgress',
               ),
+              completedDate: nextCompletedDate(
+                existing.status,
+                'InProgress',
+                existing.completedDate,
+                toLocalDateString(),
+              ),
               activeDetail: cleanText(request.body.detail) ?? 'OpenCode 处理中',
               updatedAt: new Date(),
             })
@@ -917,6 +949,12 @@ export async function bridgeRoutes(app: FastifyInstance) {
                 existing.status,
                 existing.previousStatus,
                 'Done',
+              ),
+              completedDate: nextCompletedDate(
+                existing.status,
+                'Done',
+                existing.completedDate,
+                toLocalDateString(now),
               ),
               activeDetail: null,
               ...(summaryText ? { description: worklogDescription(summaryText, '') } : {}),

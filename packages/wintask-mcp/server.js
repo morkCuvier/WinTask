@@ -149,7 +149,10 @@ function formatTaskLine(task) {
     parts.push(`开始 ${task.startDate}`);
   }
   if (task.dueDate) {
-    parts.push(`截止 ${task.dueDate}`);
+    parts.push(`预计截止 ${task.dueDate}`);
+  }
+  if (task.completedDate) {
+    parts.push(`实际完成 ${task.completedDate}`);
   }
   if (task.priority === 'High') {
     parts.push('高优先级');
@@ -251,7 +254,10 @@ export const TOOLS = [
           type: ['string', 'null'],
           description: '起始日期 YYYY-MM-DD（可选，默认当天）',
         },
-        dueDate: { type: ['string', 'null'], description: '截止日期 YYYY-MM-DD（可选）' },
+        dueDate: {
+          type: ['string', 'null'],
+          description: '预计截止日期 YYYY-MM-DD（可选）',
+        },
       },
       required: ['title'],
       additionalProperties: false,
@@ -259,7 +265,8 @@ export const TOOLS = [
   },
   {
     name: 'wintask_update_task',
-    description: '更新 WinTask 任务的标题、描述、状态、优先级、起始日期或截止日期（只传需要修改的字段）。',
+    description:
+      '更新 WinTask 任务的标题、描述、状态、优先级、起始日期或预计截止日期（只传需要修改的字段；状态变已完成时后端自动记录实际完成日期）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -273,7 +280,7 @@ export const TOOLS = [
         },
         priority: { type: 'string', enum: ['Low', 'Medium', 'High'], description: '优先级' },
         startDate: { type: ['string', 'null'], description: '起始日期 YYYY-MM-DD' },
-        dueDate: { type: ['string', 'null'], description: '截止日期 YYYY-MM-DD' },
+        dueDate: { type: ['string', 'null'], description: '预计截止日期 YYYY-MM-DD' },
       },
       required: ['id'],
       additionalProperties: false,

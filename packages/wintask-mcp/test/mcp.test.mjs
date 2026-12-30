@@ -27,6 +27,7 @@ const TASK = {
   priority: 'High',
   startDate: '2026-12-20',
   dueDate: '2026-12-31',
+  completedDate: null,
   source: 'manual',
   activeDetail: null,
 };

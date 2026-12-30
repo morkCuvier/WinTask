@@ -23,6 +23,7 @@ describe('sqlite migrations', () => {
       '0002_reflective_firedrake.sql',
       '0003_serious_mongu.sql',
       '0004_empty_ben_urich.sql',
+      '0005_parallel_exodus.sql',
     ];
     for (const statement of migrationStatements(files[0])) {
       db.exec(statement);
@@ -58,7 +59,7 @@ describe('sqlite migrations', () => {
 
     const rows = db
       .prepare(
-        'SELECT id, title, source, external_id, active_detail, start_date, project FROM tasks ORDER BY id',
+        'SELECT id, title, source, external_id, active_detail, start_date, project, completed_date FROM tasks ORDER BY id',
       )
       .all() as Array<Record<string, unknown>>;
     expect(rows[0]).toEqual({
@@ -69,6 +70,7 @@ describe('sqlite migrations', () => {
       active_detail: null,
       start_date: '2026-03-15',
       project: null,
+      completed_date: null,
     });
     expect(rows[1].project).toBe('WinTask');
     expect(rows[2].project).toBe('TrainPGSQLTanant');
@@ -76,6 +78,10 @@ describe('sqlite migrations', () => {
     // 新格式标题（项目名在前）不应被当成旧的“状态 · 项目名”提取。
     expect(rows[4].project).toBeNull();
     expect(String(rows[1].start_date)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    // 历史任务不回填实际完成日期（新列全部为 NULL）。
+    for (const row of rows) {
+      expect(row.completed_date).toBeNull();
+    }
 
     for (const table of ['task_runs', 'task_worklogs']) {
       const found = db

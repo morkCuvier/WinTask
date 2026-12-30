@@ -206,6 +206,7 @@ describe('task worklogs API', () => {
       priority: 'Medium',
       startDate: toLocalDateString(),
       dueDate: null,
+      completedDate: toLocalDateString(),
       source: 'opencode',
       project: '项目',
       activeDetail: null,
@@ -255,6 +256,7 @@ describe('task worklogs API', () => {
       priority: 'High',
       source: 'manual',
       project: null,
+      completedDate: null,
     });
     const manualNewRow = db
       .select({ externalId: tasks.externalId, project: tasks.project })

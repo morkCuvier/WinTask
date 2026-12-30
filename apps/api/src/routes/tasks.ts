@@ -18,7 +18,7 @@ import { nowMs, taskRuns, tasks } from '../db/schema.js';
 import { HttpError } from '../errors.js';
 import { toTaskDto, toTaskRunDto } from '../mappers.js';
 import { requestOpenCodeSummary } from '../summaryRequester.js';
-import { nextPreviousStatus } from '../taskStatus.js';
+import { nextCompletedDate, nextPreviousStatus } from '../taskStatus.js';
 
 const idParamsSchema = z.object({
   id: z.coerce.number().int().positive(),
@@ -155,6 +155,8 @@ export async function taskRoutes(app: FastifyInstance) {
           // 新建未显式传起始日期时默认当天；显式传 null 表示清空。
           startDate: body.startDate === undefined ? toLocalDateString() : body.startDate,
           dueDate: body.dueDate ?? null,
+          // 所有完成入口统一：新建即已完成时实际完成日期记为当天。
+          completedDate: body.status === 'Done' ? toLocalDateString() : null,
           previousStatus: null,
         })
         .returning()
@@ -181,6 +183,7 @@ export async function taskRoutes(app: FastifyInstance) {
     async (request) => {
       const { id } = request.params;
       const body = request.body;
+      const today = toLocalDateString();
 
       // SQLite 不支持 SELECT ... FOR UPDATE；用 IMMEDIATE 写事务保证读旧值到更新之间不被其他写事务插入。
       const row = db.transaction(
@@ -204,6 +207,13 @@ export async function taskRoutes(app: FastifyInstance) {
                 existing.status,
                 existing.previousStatus,
                 body.status,
+              ),
+              // 实际完成日期由状态流转自动维护（只读，不接受客户端传值）。
+              completedDate: nextCompletedDate(
+                existing.status,
+                body.status,
+                existing.completedDate,
+                today,
               ),
               updatedAt: nowMs,
             })
@@ -235,6 +245,7 @@ export async function taskRoutes(app: FastifyInstance) {
     async (request) => {
       const { id } = request.params;
       const { status } = request.body;
+      const today = toLocalDateString();
 
       const row = db
         .update(tasks)
@@ -245,6 +256,12 @@ export async function taskRoutes(app: FastifyInstance) {
             WHEN ${status} = 'Done' AND ${tasks.status} <> 'Done' THEN ${tasks.status}
             WHEN ${tasks.status} = 'Done' AND ${status} <> 'Done' THEN NULL
             ELSE ${tasks.previousStatus}
+          END`,
+          // 实际完成日期：非 Done→Done 记为当天；Done→Done 保留原值；变为非 Done 清空。
+          completedDate: sql`CASE
+            WHEN ${status} <> 'Done' THEN NULL
+            WHEN ${tasks.status} = 'Done' THEN ${tasks.completedDate}
+            ELSE ${today}
           END`,
           updatedAt: nowMs,
         })

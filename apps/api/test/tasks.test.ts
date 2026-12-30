@@ -51,6 +51,7 @@ describe('tasks API', () => {
       priority: 'Medium',
       startDate: toLocalDateString(),
       dueDate: null,
+      completedDate: null,
       project: null,
     });
     expect(new Date(body.createdAt).toISOString()).toBe(body.createdAt);
@@ -168,6 +169,125 @@ describe('tasks API', () => {
     });
     expect(tooLong.statusCode).toBe(400);
     expect(tooLong.json().errors.project).toBeTruthy();
+  });
+
+  it('sets completedDate on Done transitions, preserves it on repeated Done and clears on reopen', async () => {
+    const today = toLocalDateString();
+    // 新建即完成 → 实际完成日期记为当天。
+    const createdDone = await createTask({ title: '新建即完成', status: 'Done' });
+    expect(createdDone.statusCode).toBe(201);
+    expect(createdDone.json()).toMatchObject({
+      status: 'Done',
+      completedDate: today,
+      previousStatus: null,
+    });
+
+    // 勾选完成（PATCH status）：实际完成日期当天，预计截止日期保持原值。
+    const created = await createTask({
+      title: '有预计截止日期',
+      dueDate: '2026-12-31',
+      description: '计划',
+    });
+    const id = created.json().id as number;
+    expect(created.json()).toMatchObject({ dueDate: '2026-12-31', completedDate: null });
+
+    const done = await app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${id}/status`,
+      payload: { status: 'Done' },
+    });
+    expect(done.statusCode).toBe(200);
+    expect(done.json()).toMatchObject({
+      status: 'Done',
+      previousStatus: 'Todo',
+      dueDate: '2026-12-31',
+      completedDate: today,
+    });
+
+    // 已完成再次标记完成：保留原有实际完成日期（不覆盖）。
+    db.run(sql`UPDATE tasks SET completed_date = '2026-12-01' WHERE id = ${id}`);
+    const doneAgain = await app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${id}/status`,
+      payload: { status: 'Done' },
+    });
+    expect(doneAgain.json()).toMatchObject({
+      status: 'Done',
+      previousStatus: 'Todo',
+      completedDate: '2026-12-01',
+    });
+
+    // 取消完成：清空实际完成日期，预计截止日期不变。
+    const reopened = await app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${id}/status`,
+      payload: { status: 'InProgress' },
+    });
+    expect(reopened.statusCode).toBe(200);
+    expect(reopened.json()).toMatchObject({
+      status: 'InProgress',
+      previousStatus: null,
+      dueDate: '2026-12-31',
+      completedDate: null,
+    });
+
+    // 再次完成重新记为当天。
+    const doneAgain2 = await app.inject({
+      method: 'PATCH',
+      url: `/api/tasks/${id}/status`,
+      payload: { status: 'Done' },
+    });
+    expect(doneAgain2.json()).toMatchObject({
+      status: 'Done',
+      previousStatus: 'InProgress',
+      completedDate: today,
+    });
+
+    // PUT 全量更新同样遵循状态流转规则：非 Done→Done 设当天，Done→非 Done 清空。
+    const putCreate = await createTask({ title: 'PUT 完成日期', dueDate: '2026-12-20' });
+    const putId = putCreate.json().id as number;
+    const putDone = await app.inject({
+      method: 'PUT',
+      url: `/api/tasks/${putId}`,
+      payload: {
+        title: 'PUT 完成日期',
+        status: 'Done',
+        priority: 'Medium',
+        dueDate: '2026-12-20',
+      },
+    });
+    expect(putDone.statusCode).toBe(200);
+    expect(putDone.json()).toMatchObject({
+      status: 'Done',
+      dueDate: '2026-12-20',
+      completedDate: today,
+    });
+    db.run(sql`UPDATE tasks SET completed_date = '2026-12-02' WHERE id = ${putId}`);
+    const putStillDone = await app.inject({
+      method: 'PUT',
+      url: `/api/tasks/${putId}`,
+      payload: { title: 'PUT 完成日期', status: 'Done', priority: 'Medium', dueDate: '2026-12-25' },
+    });
+    expect(putStillDone.json()).toMatchObject({
+      status: 'Done',
+      dueDate: '2026-12-25',
+      completedDate: '2026-12-02',
+    });
+    const putTodo = await app.inject({
+      method: 'PUT',
+      url: `/api/tasks/${putId}`,
+      payload: {
+        title: 'PUT 完成日期',
+        status: 'Todo',
+        priority: 'Medium',
+        dueDate: '2026-12-25',
+      },
+    });
+    expect(putTodo.json()).toMatchObject({
+      status: 'Todo',
+      dueDate: '2026-12-25',
+      completedDate: null,
+    });
   });
 
   it('keeps previousStatus read-only even when the client sends it', async () => {

@@ -600,6 +600,7 @@ describe('opencode bridge API', () => {
         project: 'WinTask',
         startDate: toLocalDateString(),
         dueDate: null,
+        completedDate: toLocalDateString(),
         source: 'opencode',
       },
       worklog: {
@@ -896,6 +897,118 @@ describe('opencode bridge API', () => {
     });
     expect(empty.statusCode).toBe(200);
     expect(empty.json()).toEqual({ items: [] });
+  });
+
+  it('maintains completedDate automatically on all completion entry points', async () => {
+    const today = toLocalDateString();
+    const createdDone = await putSession('ses_done_a', {
+      title: 'WinTask · 已完成会话',
+      status: 'Done',
+      project: 'WinTask',
+    });
+    expect(createdDone.statusCode).toBe(200);
+    expect(createdDone.json()).toMatchObject({ status: 'Done', completedDate: today });
+    const reopened = await putSession('ses_done_a', { status: 'Todo' });
+    expect(reopened.json()).toMatchObject({ status: 'Todo', completedDate: null });
+
+    // runs/start → InProgress 清空完成日期；runs/end succeeded → Done 记为当天。
+    await startRun('ses_done_b', {
+      runId: 'run-done-b',
+      title: 'WinTask · 执行完成',
+      project: 'WinTask',
+    });
+    const ended = await endRun('ses_done_b', {
+      runId: 'run-done-b',
+      status: 'succeeded',
+      title: 'WinTask · 执行完成',
+      project: 'WinTask',
+    });
+    const doneTask = await app.inject({
+      method: 'GET',
+      url: `/api/tasks/${ended.json().taskId}`,
+    });
+    expect(doneTask.json()).toMatchObject({ status: 'Done', completedDate: today });
+    await startRun('ses_done_b', { runId: 'run-done-b2' });
+    const runningTask = await app.inject({
+      method: 'GET',
+      url: `/api/tasks/${ended.json().taskId}`,
+    });
+    expect(runningTask.json()).toMatchObject({ status: 'InProgress', completedDate: null });
+
+    // 桥接创建即完成，预计截止日期保留。
+    const bridgeDone = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/tasks',
+      headers: AUTH,
+      payload: { title: '桥接已完成任务', status: 'Done', dueDate: '2026-12-31' },
+    });
+    expect(bridgeDone.statusCode).toBe(200);
+    expect(bridgeDone.json()).toMatchObject({
+      status: 'Done',
+      dueDate: '2026-12-31',
+      completedDate: today,
+    });
+    const bridgeId = bridgeDone.json().id as number;
+    const reopenPatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/bridge/tasks/${bridgeId}`,
+      headers: AUTH,
+      payload: { status: 'Todo' },
+    });
+    expect(reopenPatch.json()).toMatchObject({
+      status: 'Todo',
+      dueDate: '2026-12-31',
+      completedDate: null,
+    });
+    const donePatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/bridge/tasks/${bridgeId}`,
+      headers: AUTH,
+      payload: { status: 'Done', dueDate: '2027-01-05' },
+    });
+    expect(donePatch.json()).toMatchObject({
+      status: 'Done',
+      dueDate: '2027-01-05',
+      completedDate: today,
+    });
+    const startDone = await app.inject({
+      method: 'POST',
+      url: `/api/bridge/tasks/${bridgeId}/start`,
+      headers: AUTH,
+      payload: {},
+    });
+    expect(startDone.json()).toMatchObject({ status: 'InProgress', completedDate: null });
+
+    // complete 入口：记录实际完成日期、保留预计截止日期；已完成后保持原实际完成日期。
+    const manual = await app.inject({
+      method: 'POST',
+      url: '/api/tasks',
+      payload: { title: '手动完成任务', dueDate: '2026-12-31' },
+    });
+    const manualId = manual.json().id as number;
+    const completed = await app.inject({
+      method: 'POST',
+      url: `/api/bridge/tasks/${manualId}/complete`,
+      headers: AUTH,
+      payload: { summary: '完成' },
+    });
+    expect(completed.statusCode).toBe(200);
+    expect(completed.json()).toMatchObject({
+      status: 'Done',
+      dueDate: '2026-12-31',
+      completedDate: today,
+    });
+    db.run(sql`UPDATE tasks SET completed_date = '2026-12-03' WHERE id = ${manualId}`);
+    const completedAgain = await app.inject({
+      method: 'POST',
+      url: `/api/bridge/tasks/${manualId}/complete`,
+      headers: AUTH,
+      payload: { summary: '重复完成' },
+    });
+    expect(completedAgain.json()).toMatchObject({
+      status: 'Done',
+      completedDate: '2026-12-03',
+    });
   });
 
   it('tolerates an end event without a prior start (plugin reload / missed event)', async () => {

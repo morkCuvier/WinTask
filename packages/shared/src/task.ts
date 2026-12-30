@@ -74,7 +74,10 @@ export const taskDtoSchema = z.object({
   previousStatus: previousStatusSchema,
   priority: taskPrioritySchema,
   startDate: dueDateValueSchema.nullable(),
+  // 预计截止日期（用户计划/编辑的截止日期）。
   dueDate: dueDateValueSchema.nullable(),
+  // 实际完成日期（YYYY-MM-DD，本地日期）：仅由状态变为 Done 时自动写入当天，取消完成清空；只读。
+  completedDate: dueDateValueSchema.nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
   source: taskSourceSchema,

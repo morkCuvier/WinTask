@@ -36,6 +36,13 @@
       "when": 1798609814822,
       "tag": "0004_empty_ben_urich",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1798616936528,
+      "tag": "0005_parallel_exodus",
+      "breakpoints": true
     }
   ]
 }

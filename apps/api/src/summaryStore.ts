@@ -217,6 +217,8 @@ export function applySessionSummary(
           priority: 'Medium',
           startDate: toLocalDateString(now),
           dueDate: null,
+          // 新建任务默认已完成：实际完成日期记为当天。
+          completedDate: toLocalDateString(now),
           source: OPENCODE_SOURCE,
           externalId: sessionId,
           project: effectiveProject,

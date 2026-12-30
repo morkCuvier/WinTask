@@ -53,6 +53,10 @@ const showDescriptionHint = computed(
     !props.task?.description &&
     !form.description.trim(),
 );
+// 只有状态从非已完成变为已完成时才自动记录实际完成日期（已完成任务再次保存保留原日期）。
+const showCompletionHint = computed(
+  () => form.status === 'Done' && props.task?.status !== 'Done',
+);
 
 function resetForm(): void {
   form.title = props.task?.title ?? '';
@@ -252,19 +256,23 @@ function onDueDateChange(value: string | number | Date | null): void {
             />
           </el-form-item>
 
-          <el-form-item label="截止日期" :error="fieldErrors.dueDate?.[0]">
+          <el-form-item label="预计截止日期" :error="fieldErrors.dueDate?.[0]">
             <el-date-picker
               :model-value="form.dueDate"
               type="date"
               value-format="YYYY-MM-DD"
               format="YYYY-MM-DD"
-              placeholder="选择截止日期（可选）"
+              placeholder="选择预计截止日期（可选）"
               clearable
               :disabled="isSaving"
               class="date-picker"
               @update:model-value="onDueDateChange"
             />
           </el-form-item>
+        </div>
+
+        <div v-if="showCompletionHint" class="completion-hint">
+          标记为已完成时，实际完成日期会自动记为当天。
         </div>
       </el-form>
     </form>
@@ -315,6 +323,13 @@ function onDueDateChange(value: string | number | Date | null): void {
 
 .description-hint {
   margin-top: 4px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.completion-hint {
+  margin: -4px 0 12px;
   color: var(--color-text-secondary);
   font-size: 12px;
   line-height: 1.5;

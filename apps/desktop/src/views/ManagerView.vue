@@ -501,7 +501,7 @@ onUnmounted(() => {
               </template>
             </el-table-column>
 
-            <el-table-column label="起始日期" width="115">
+            <el-table-column label="起始日期" width="110">
               <template #default="{ row }">
                 <span v-if="row.startDate" class="due-text">
                   {{ formatDueDate(row.startDate) }}
@@ -510,10 +510,19 @@ onUnmounted(() => {
               </template>
             </el-table-column>
 
-            <el-table-column label="截止日期" width="140">
+            <el-table-column label="预计截止日期" width="130">
               <template #default="{ row }">
                 <span v-if="row.dueDate" class="due-text" :class="dueDateClass(row)">
                   {{ formatDueDate(row.dueDate) }}
+                </span>
+                <span v-else class="due-empty">—</span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="实际完成日期" width="120">
+              <template #default="{ row }">
+                <span v-if="row.completedDate" class="completed-date">
+                  {{ formatDueDate(row.completedDate) }}
                 </span>
                 <span v-else class="due-empty">—</span>
               </template>
@@ -788,6 +797,11 @@ onUnmounted(() => {
 
 .due-empty {
   color: #94a3b8;
+}
+
+.completed-date {
+  color: #15803d;
+  font-variant-numeric: tabular-nums;
 }
 
 .row-action {

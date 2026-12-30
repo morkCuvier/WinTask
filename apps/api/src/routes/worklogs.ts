@@ -235,6 +235,9 @@ export async function worklogRoutes(app: FastifyInstance) {
               priority: task.priority,
               startDate: toLocalDateString(now),
               dueDate: null,
+              // 拆出的新任务继承原任务状态：已完成时继承实际完成日期（旧任务缺失则记为当天）。
+              completedDate:
+                task.status === 'Done' ? (task.completedDate ?? toLocalDateString(now)) : null,
               source: task.source,
               externalId: task.externalId,
               project: task.project,

@@ -362,7 +362,12 @@ async function removeWorklog(worklog: TaskWorklogDto): Promise<void> {
         <span v-if="task.source === 'opencode'" class="record-source">OpenCode</span>
         <PriorityDot :priority="task.priority" show-label />
         <span v-if="task.startDate" class="record-due">起始 {{ formatDueDate(task.startDate) }}</span>
-        <span v-if="task.dueDate" class="record-due">截止 {{ formatDueDate(task.dueDate) }}</span>
+        <span v-if="task.dueDate" class="record-due">
+          预计截止 {{ formatDueDate(task.dueDate) }}
+        </span>
+        <span v-if="task.completedDate" class="record-due">
+          实际完成 {{ formatDueDate(task.completedDate) }}
+        </span>
       </div>
       <div v-if="task.description" class="record-current" :title="task.description">
         最新工作内容：{{ oneLineDescription(task.description) }}
