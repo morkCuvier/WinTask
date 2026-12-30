@@ -199,7 +199,7 @@ pnpm build:installer
 - API 客户端：`src/api/client.ts`（10s 超时、外部 `AbortSignal` 手动联动、ProblemDetails → `ApiError`、204）、`src/api/tasks.ts`（`@wintask/shared` 类型）。
 - 状态：Pinia Setup Stores `widgetStore`（`ensure_api` → 未完成前 50 条、快速添加、乐观勾选回滚、定向通知、请求取消/序号）与 `managerStore`（懒加载、隐藏置脏、300ms 搜索防抖、分页与页码收敛、状态/项目筛选、项目列表加载、批量删除、CRUD 后刷新与定向通知）；`ensure_api` 返回的 `baseUrl` 会在成功后更新前端基址，重试换端口也能继续工作。
 - 视图/组件：`WidgetView`、`ManagerView` 及 `TaskRow`、`TaskEditDialog`、`ConfirmDialog`、`WidgetMenu`、`StatusTag`、`PriorityDot`、`ErrorBar`；`useTasksChanged` 通过 `emitTo` 只定向另一个窗口，目标为挂件时先取 `get_widget_label`。
-  - 管理窗口工具栏：状态筛选、项目筛选（全部项目 / 各项目 / 无项目（手动任务））、搜索、批量删除（选中数量）、刷新；表格最左为多选列（表头全选当前页），只对当前页选择生效，切换筛选/搜索/分页自动清空；批量删除确认后逐条调用删除接口（404 视为已删除），失败项保留选中并提示；
+  - 管理窗口工具栏：状态筛选、项目筛选（全部项目 / 各项目 / 无项目（手动任务））、搜索、批量删除、刷新；默认不显示选择列与复选框，点击「批量删除」进入批量删除模式后表格最左才出现选择列（表头全选当前页 + 每行多选），工具栏变为「取消」和「删除选中（N）」（未选中时禁用）；确认删除后逐条调用删除接口（404 视为已删除），全部成功自动退出模式并提示，失败项保留选中并提示；点击「取消」退出模式并清空选择；切换筛选/搜索/分页保持模式但清空选择，轮询刷新仅保留仍在当前列表的选中项；
   - 完成态样式：已完成任务不使用删除线；标题保持正常深色，标题前显示绿色 ✓ 标记，已完成行使用浅灰绿底色，状态列继续显示绿色「已完成」标签。
 - 事件：`tasks-changed`、`widget-shown`、`manager-shown`、`manager-hidden`；`clawdcursor` + WebView2 CDP 已完成真实窗口 UI 冒烟（挂件加载/快速添加/勾选、管理窗口懒加载/新建/搜索/删除、跨窗口同步、菜单置顶状态切换）。
 

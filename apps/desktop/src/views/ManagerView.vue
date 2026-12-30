@@ -36,6 +36,8 @@ const selectedTask = computed(
   () => store.tasks.find((task) => task.id === selectedTaskId.value) ?? null,
 );
 
+// 批量删除模式：默认不显示选择列，只有点击「批量删除」进入模式后才出现勾选项。
+const batchMode = ref(false);
 // 批量删除选择：自己维护选中编号集合，避免表格轮询替换数据时丢失选择。
 const selectedIds = ref<Set<number>>(new Set());
 const batchDeleting = ref(false);
@@ -70,6 +72,24 @@ function toggleSelectAll(): void {
   }
 }
 
+/** 进入批量删除模式：显示选择列并清空上次选择。 */
+function enterBatchMode(): void {
+  if (batchDeleting.value) {
+    return;
+  }
+  clearSelection();
+  batchMode.value = true;
+}
+
+/** 退出批量删除模式：隐藏选择列并清空选择。 */
+function exitBatchMode(): void {
+  if (batchDeleting.value) {
+    return;
+  }
+  clearSelection();
+  batchMode.value = false;
+}
+
 // 筛选/搜索/分页变化时清空选择，避免误删不在当前视图的任务。
 watch(
   () => [store.statusFilter, store.projectFilter, store.appliedSearch, store.page].join('|'),
@@ -91,10 +111,10 @@ watch(
   },
 );
 
-/** 批量删除选中的任务：确认后逐条删除，失败的任务保留选中方便重试。 */
+/** 批量删除选中的任务：确认后逐条删除；全部成功后退出批量模式，失败的任务保留选中方便重试。 */
 async function batchDelete(): Promise<void> {
   const ids = [...selectedIds.value];
-  if (ids.length === 0 || batchDeleting.value) {
+  if (!batchMode.value || ids.length === 0 || batchDeleting.value) {
     return;
   }
   try {
@@ -114,10 +134,13 @@ async function batchDelete(): Promise<void> {
   batchDeleting.value = true;
   try {
     const result = await store.batchRemoveTasks(ids);
-    selectedIds.value = new Set(result.failedIds);
     if (result.failedIds.length > 0) {
+      // 部分失败：留在批量模式并只保留失败项选中，方便重试。
+      selectedIds.value = new Set(result.failedIds);
       ElMessage.warning(`已删除 ${result.deleted} 个任务，${result.failedIds.length} 个删除失败`);
     } else {
+      selectedIds.value = new Set();
+      batchMode.value = false;
       ElMessage.success(`已删除 ${result.deleted} 个任务`);
     }
   } finally {
@@ -351,15 +374,32 @@ onUnmounted(() => {
         />
 
         <div class="toolbar-actions">
+          <template v-if="batchMode">
+            <el-button
+              class="batch-cancel-btn"
+              :disabled="batchDeleting"
+              @click="exitBatchMode"
+            >
+              取消
+            </el-button>
+            <el-button
+              type="danger"
+              class="batch-confirm-btn"
+              :loading="batchDeleting"
+              :disabled="selectedCount === 0 || batchDeleting"
+              @click="batchDelete"
+            >
+              删除选中{{ selectedCount > 0 ? `（${selectedCount}）` : '' }}
+            </el-button>
+          </template>
           <el-button
+            v-else
             type="danger"
             plain
             class="batch-delete-btn"
-            :loading="batchDeleting"
-            :disabled="selectedCount === 0 || batchDeleting"
-            @click="batchDelete"
+            @click="enterBatchMode"
           >
-            批量删除{{ selectedCount > 0 ? `（${selectedCount}）` : '' }}
+            批量删除
           </el-button>
           <el-button class="refresh-btn" @click="store.refresh()">↻ 刷新</el-button>
         </div>
@@ -387,13 +427,19 @@ onUnmounted(() => {
             @row-click="onRowClick"
             @row-dblclick="openEdit"
           >
-            <el-table-column width="50" align="center">
+            <el-table-column
+              v-if="batchMode"
+              width="50"
+              align="center"
+              class-name="batch-select-cell"
+            >
               <template #header>
                 <el-checkbox
                   :model-value="allSelected"
                   :indeterminate="someSelected"
                   :disabled="store.tasks.length === 0"
                   aria-label="全选当前页任务"
+                  title="全选当前页"
                   @change="toggleSelectAll"
                 />
               </template>
