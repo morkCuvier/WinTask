@@ -15,7 +15,11 @@ import { taskWorklogs, tasks } from '../db/schema.js';
 import { HttpError } from '../errors.js';
 import { toTaskDto, toTaskWorklogDto } from '../mappers.js';
 import { composeTaskTitle } from '../titles.js';
-import { encodeStringArray, worklogDescription } from '../worklogs.js';
+import {
+  encodeStringArray,
+  refreshTaskDescription,
+  worklogDescription,
+} from '../worklogs.js';
 
 const taskParamsSchema = z.object({
   id: z.coerce.number().int().positive(),
@@ -25,26 +29,6 @@ const worklogParamsSchema = z.object({
   id: z.coerce.number().int().positive(),
   worklogId: z.coerce.number().int().positive(),
 });
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-
-/** 任务描述始终等于最新一条工作内容记录摘要；无记录时清空。 */
-function refreshTaskDescription(tx: Tx, taskId: number, now: Date): void {
-  const latest = tx
-    .select()
-    .from(taskWorklogs)
-    .where(eq(taskWorklogs.taskId, taskId))
-    .orderBy(desc(taskWorklogs.createdAt), desc(taskWorklogs.id))
-    .limit(1)
-    .get();
-  tx.update(tasks)
-    .set({
-      description: latest ? worklogDescription(latest.achieved, latest.how) : null,
-      updatedAt: now,
-    })
-    .where(eq(tasks.id, taskId))
-    .run();
-}
 
 export async function worklogRoutes(app: FastifyInstance) {
   const server = app.withTypeProvider<ZodTypeProvider>();

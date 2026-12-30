@@ -17,9 +17,10 @@ describe('opencode bridge API', () => {
   });
 
   beforeEach(() => {
+    db.run(sql`DELETE FROM task_worklogs`);
     db.run(sql`DELETE FROM task_runs`);
     db.run(sql`DELETE FROM tasks`);
-    db.run(sql`DELETE FROM sqlite_sequence WHERE name IN ('tasks', 'task_runs')`);
+    db.run(sql`DELETE FROM sqlite_sequence WHERE name IN ('tasks', 'task_runs', 'task_worklogs')`);
   });
 
   afterAll(async () => {
@@ -280,18 +281,22 @@ describe('opencode bridge API', () => {
     });
     expect(summary.json().tasks).toHaveLength(1);
     expect(summary.json().worklogs).toHaveLength(1);
+    expect(summary.json().results).toEqual([
+      { taskId: 1, worklogId: summary.json().worklog.id, action: 'created' },
+    ]);
 
     const worklogs = await app.inject({ method: 'GET', url: '/api/tasks/1/worklogs' });
     expect(worklogs.json().items).toHaveLength(1);
     expect(worklogs.json().items[0].achieved).toBe('补齐租户启停数据库字段并验证');
 
-    const missing = await app.inject({
+    // 不属于该会话/不存在的 taskId 返回 404。
+    const foreignTask = await app.inject({
       method: 'POST',
-      url: '/api/bridge/opencode/sessions/ses_missing/summary',
+      url: '/api/bridge/opencode/sessions/ses_sum/summary',
       headers: AUTH,
-      payload: { title: '不存在的会话', achieved: '实现' },
+      payload: { taskId: 99999, items: [{ title: '任务', achieved: '实现' }] },
     });
-    expect(missing.statusCode).toBe(404);
+    expect(foreignTask.statusCode).toBe(404);
     const invalid = await app.inject({
       method: 'POST',
       url: '/api/bridge/opencode/sessions/ses_sum/summary',
@@ -301,16 +306,16 @@ describe('opencode bridge API', () => {
     expect(invalid.statusCode).toBe(400);
   });
 
-  it('splits a session summary into multiple project-prefixed tasks and reuses same-title tasks', async () => {
+  it('splits a session summary into multiple project-prefixed tasks and skips complete duplicates', async () => {
     await startRun('ses_multi', {
       runId: 'run-multi',
-      title: 'WinTask · OpenCode 任务',
+      title: 'WinTask · 会话标题',
       project: 'WinTask',
     });
     await endRun('ses_multi', {
       runId: 'run-multi',
       status: 'succeeded',
-      title: 'WinTask · OpenCode 任务',
+      title: 'WinTask · 会话标题',
       project: 'WinTask',
     });
 
@@ -330,7 +335,7 @@ describe('opencode bridge API', () => {
     expect(first.json()).toMatchObject({
       task: {
         id: 1,
-        title: 'WinTask · OpenCode 任务',
+        title: 'WinTask · 会话标题',
         description: '实现：完成 A\n方式：方式 A',
         status: 'Done',
         project: 'WinTask',
@@ -339,6 +344,10 @@ describe('opencode bridge API', () => {
     });
     expect(first.json().tasks).toHaveLength(2);
     expect(first.json().worklogs).toHaveLength(2);
+    expect(first.json().results).toEqual([
+      { taskId: 1, worklogId: first.json().worklogs[0].id, action: 'created' },
+      { taskId: 2, worklogId: first.json().worklogs[1].id, action: 'created' },
+    ]);
     expect(first.json().tasks[1]).toMatchObject({
       title: 'WinTask · 工作项 B',
       description: '实现：完成 B\n方式：方式 B',
@@ -352,11 +361,11 @@ describe('opencode bridge API', () => {
     const list = await app.inject({ method: 'GET', url: '/api/tasks' });
     expect(list.json().total).toBe(2);
     expect(list.json().items.map((task: { title: string }) => task.title).sort()).toEqual([
-      'WinTask · OpenCode 任务',
+      'WinTask · 会话标题',
       'WinTask · 工作项 B',
     ]);
 
-    // 再次总结同名工作项：复用已有任务，不重复创建；主任务标题保持会话标题。
+    // 再次总结相同内容：视为重复，不新增任务/记录，也不覆盖已有非空内容。
     const again = await app.inject({
       method: 'POST',
       url: '/api/bridge/opencode/sessions/ses_multi/summary',
@@ -370,33 +379,42 @@ describe('opencode bridge API', () => {
     });
     expect(again.statusCode).toBe(200);
     expect(again.json().tasks.map((task: { id: number }) => task.id)).toEqual([1, 2]);
+    expect(again.json().results.map((item: { action: string }) => item.action)).toEqual([
+      'skipped',
+      'skipped',
+    ]);
     expect(again.json().tasks[0]).toMatchObject({
       id: 1,
-      title: 'WinTask · OpenCode 任务',
-      description: '实现：完成 A（更新）\n方式：方式 A2',
+      title: 'WinTask · 会话标题',
+      description: '实现：完成 A\n方式：方式 A',
     });
     expect(again.json().tasks[1]).toMatchObject({
       id: 2,
       title: 'WinTask · 工作项 B',
-      description: '实现：完成 B（更新）\n方式：方式 B2',
+      description: '实现：完成 B\n方式：方式 B',
     });
     const listAgain = await app.inject({ method: 'GET', url: '/api/tasks' });
     expect(listAgain.json().total).toBe(2);
     const logsB = await app.inject({ method: 'GET', url: '/api/tasks/2/worklogs' });
-    expect(logsB.json().items).toHaveLength(2);
-    expect(logsB.json().items[0].achieved).toBe('完成 B（更新）');
+    expect(logsB.json().items).toHaveLength(1);
+    expect(logsB.json().items[0]).toMatchObject({
+      title: '工作项 B',
+      achieved: '完成 B',
+      how: '方式 B',
+      files: ['b.ts'],
+    });
   });
 
   it('targets a chosen related task, rejects a foreign taskId and syncs only the primary session task', async () => {
     await startRun('ses_target', {
       runId: 'run-target',
-      title: 'WinTask · OpenCode 任务',
+      title: 'WinTask · 会话标题',
       project: 'WinTask',
     });
     await endRun('ses_target', {
       runId: 'run-target',
       status: 'succeeded',
-      title: 'WinTask · OpenCode 任务',
+      title: 'WinTask · 会话标题',
       project: 'WinTask',
     });
     const first = await app.inject({
@@ -411,6 +429,7 @@ describe('opencode bridge API', () => {
       },
     });
     expect(first.statusCode).toBe(200);
+    const logBId = first.json().worklogs[1].id as number;
 
     // taskId 指向同会话的第二条任务：第一项写回它，不覆盖主任务，标题保持会话标题。
     const targeted = await app.inject({
@@ -426,16 +445,24 @@ describe('opencode bridge API', () => {
     expect(targeted.json().task).toMatchObject({
       id: 2,
       title: 'WinTask · 工作项 B',
-      description: '实现：定向更新 B\n方式：定向方式',
+      description: '实现：完成 B\n方式：定向方式',
       project: 'WinTask',
     });
+    // 同名内容记录已存在但缺少实现方式：补全方式，不覆盖已有实现内容。
+    expect(targeted.json().results).toEqual([
+      { taskId: 2, worklogId: logBId, action: 'updated' },
+    ]);
     const primary = await app.inject({ method: 'GET', url: '/api/tasks/1' });
     expect(primary.json()).toMatchObject({
-      title: 'WinTask · OpenCode 任务',
+      title: 'WinTask · 会话标题',
       description: '实现：完成 A',
     });
     const logsB = await app.inject({ method: 'GET', url: '/api/tasks/2/worklogs' });
-    expect(logsB.json().items).toHaveLength(2);
+    expect(logsB.json().items).toHaveLength(1);
+    expect(logsB.json().items[0]).toMatchObject({
+      achieved: '完成 B',
+      how: '定向方式',
+    });
 
     // 不属于该会话的 taskId 返回 404。
     await putSession('ses_other', { title: '其他会话任务' });
@@ -519,7 +546,7 @@ describe('opencode bridge API', () => {
       status: 'Todo',
     });
 
-    // summary 带 project 可给缺项目的老任务补写 project，标题保持不变。
+    // summary 带 project 可给缺项目的老任务补写 project，并把占位标题完善为“项目 · 工作项标题”。
     const legacy = await putSession('ses_legacy', { title: 'OpenCode 任务 · 旧标题' });
     expect(legacy.json().project).toBeNull();
     const summary = await app.inject({
@@ -534,10 +561,341 @@ describe('opencode bridge API', () => {
     expect(summary.statusCode).toBe(200);
     expect(summary.json().task).toMatchObject({
       id: legacy.json().id,
-      title: 'OpenCode 任务 · 旧标题',
+      title: '旧项目 · 旧项目工作项',
       project: '旧项目',
       description: '实现：完成旧项目工作项',
+      startDate: toLocalDateString(),
     });
+  });
+
+  it('creates tasks on first summary, enriches incomplete records and skips complete duplicates', async () => {
+    const first = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/opencode/sessions/ses_new/summary',
+      headers: AUTH,
+      payload: {
+        project: 'WinTask',
+        sessionTitle: '立即开课模块课程类别逻辑',
+        items: [
+          { title: '补齐课程类别字段', achieved: '完成课程类别字段补齐' },
+          {
+            title: '整理接口文档',
+            achieved: '整理课程接口文档',
+            how: '更新 README 接口示例',
+            files: ['README.md'],
+          },
+        ],
+        tools: ['edit×2'],
+      },
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toMatchObject({
+      task: {
+        id: 1,
+        title: 'WinTask · 立即开课模块课程类别逻辑',
+        description: '实现：完成课程类别字段补齐',
+        status: 'Done',
+        previousStatus: null,
+        priority: 'Medium',
+        project: 'WinTask',
+        startDate: toLocalDateString(),
+        dueDate: null,
+        source: 'opencode',
+      },
+      worklog: {
+        taskId: 1,
+        title: '补齐课程类别字段',
+        achieved: '完成课程类别字段补齐',
+        how: '',
+        files: [],
+        tools: ['edit×2'],
+        source: 'opencode-summary',
+        sessionId: 'ses_new',
+      },
+    });
+    expect(first.json().tasks.map((task: { title: string }) => task.title)).toEqual([
+      'WinTask · 立即开课模块课程类别逻辑',
+      'WinTask · 整理接口文档',
+    ]);
+    expect(first.json().results.map((item: { action: string }) => item.action)).toEqual([
+      'created',
+      'created',
+    ]);
+    const firstLogId = first.json().worklog.id as number;
+    const secondTaskId = first.json().tasks[1].id as number;
+
+    // 已有记录缺少实现方式/涉及文件时补全；已有非空内容（实现、工具）不覆盖；完整项跳过。
+    const second = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/opencode/sessions/ses_new/summary',
+      headers: AUTH,
+      payload: {
+        project: 'WinTask',
+        items: [
+          {
+            title: '补齐课程类别字段',
+            achieved: '这次不应覆盖已有实现',
+            how: '修改迁移与接口',
+            files: ['apps/api/src/db/schema.ts'],
+          },
+          {
+            title: '整理接口文档',
+            achieved: '另一份不覆盖的实现',
+            how: '另一种不覆盖的方式',
+            files: ['README.md'],
+          },
+        ],
+        tools: ['shell×1'],
+      },
+    });
+    expect(second.statusCode).toBe(200);
+    expect(second.json().results).toEqual([
+      { taskId: 1, worklogId: firstLogId, action: 'updated' },
+      { taskId: secondTaskId, worklogId: second.json().worklogs[1].id, action: 'skipped' },
+    ]);
+    expect(second.json().task).toMatchObject({
+      id: 1,
+      title: 'WinTask · 立即开课模块课程类别逻辑',
+      description: '实现：完成课程类别字段补齐\n方式：修改迁移与接口',
+    });
+    expect(second.json().worklog).toMatchObject({
+      id: firstLogId,
+      title: '补齐课程类别字段',
+      achieved: '完成课程类别字段补齐',
+      how: '修改迁移与接口',
+      files: ['apps/api/src/db/schema.ts'],
+      tools: ['edit×2'],
+    });
+    expect(second.json().tasks[1]).toMatchObject({
+      id: secondTaskId,
+      title: 'WinTask · 整理接口文档',
+      description: '实现：整理课程接口文档\n方式：更新 README 接口示例',
+    });
+    const list = await app.inject({ method: 'GET', url: '/api/tasks' });
+    expect(list.json().total).toBe(2);
+    const logsFirst = await app.inject({ method: 'GET', url: '/api/tasks/1/worklogs' });
+    expect(logsFirst.json().items).toHaveLength(1);
+
+    // 内容已完整后再次总结相同内容：全部跳过，不新增任务/记录。
+    const third = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/opencode/sessions/ses_new/summary',
+      headers: AUTH,
+      payload: {
+        project: 'WinTask',
+        items: [
+          {
+            title: '补齐课程类别字段',
+            achieved: '完成课程类别字段补齐',
+            how: '修改迁移与接口',
+            files: ['apps/api/src/db/schema.ts'],
+          },
+          {
+            title: '整理接口文档',
+            achieved: '整理课程接口文档',
+            how: '更新 README 接口示例',
+            files: ['README.md'],
+          },
+        ],
+      },
+    });
+    expect(third.statusCode).toBe(200);
+    expect(third.json().results.map((item: { action: string }) => item.action)).toEqual([
+      'skipped',
+      'skipped',
+    ]);
+    const listAfter = await app.inject({ method: 'GET', url: '/api/tasks' });
+    expect(listAfter.json().total).toBe(2);
+  });
+
+  it('uses model match ids and same-project rule fallback for deduplication', async () => {
+    const base = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/opencode/sessions/ses_dedup_a/summary',
+      headers: AUTH,
+      payload: {
+        project: 'WinTask',
+        sessionTitle: '登录修复会话',
+        items: [
+          {
+            title: '修复登录问题',
+            achieved: '修复登录逻辑',
+            how: '修改 auth.ts',
+            files: ['auth.ts'],
+          },
+        ],
+      },
+    });
+    expect(base.statusCode).toBe(200);
+    const taskId = base.json().task.id as number;
+    const logId = base.json().worklog.id as number;
+
+    const second = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/opencode/sessions/ses_dedup_b/summary',
+      headers: AUTH,
+      payload: {
+        project: 'WinTask',
+        sessionTitle: '另一个会话',
+        items: [
+          // 模型给出匹配编号且内容完整：跳过。
+          {
+            title: '登录问题修复',
+            achieved: '修复登录逻辑',
+            how: '修改 auth.ts',
+            files: ['auth.ts'],
+            matchTaskId: taskId,
+            matchWorklogId: logId,
+          },
+          // 无模型编号：规则按已有工作记录标题命中；涉及文件补齐去重。
+          {
+            title: '修复登录问题',
+            achieved: '另一份实现描述',
+            how: '修改 auth.ts',
+            files: ['auth.ts', 'login.test.ts'],
+          },
+          // 全新工作项：创建新任务。
+          {
+            title: '新增权限校验',
+            achieved: '增加权限校验',
+            how: '修改 routes/permission.ts',
+            files: ['routes/permission.ts'],
+          },
+        ],
+      },
+    });
+    expect(second.statusCode).toBe(200);
+    expect(second.json().results).toEqual([
+      { taskId, worklogId: logId, action: 'skipped' },
+      { taskId, worklogId: logId, action: 'updated' },
+      { taskId: 2, worklogId: second.json().worklogs[2].id, action: 'created' },
+    ]);
+    expect(second.json().tasks.map((task: { id: number }) => task.id)).toEqual([
+      taskId,
+      taskId,
+      2,
+    ]);
+    expect(second.json().tasks[2]).toMatchObject({
+      id: 2,
+      title: 'WinTask · 新增权限校验',
+      project: 'WinTask',
+      status: 'Done',
+      startDate: toLocalDateString(),
+    });
+    const list = await app.inject({ method: 'GET', url: '/api/tasks' });
+    expect(list.json().total).toBe(2);
+    const logsTask1 = await app.inject({ method: 'GET', url: `/api/tasks/${taskId}/worklogs` });
+    expect(logsTask1.json().items).toHaveLength(1);
+    expect(logsTask1.json().items[0]).toMatchObject({
+      id: logId,
+      title: '修复登录问题',
+      achieved: '修复登录逻辑',
+      how: '修改 auth.ts',
+      files: ['auth.ts', 'login.test.ts'],
+    });
+
+    // 不同项目不参与查重：即使带 matchTaskId 也忽略并新建任务。
+    const otherProject = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/opencode/sessions/ses_dedup_c/summary',
+      headers: AUTH,
+      payload: {
+        project: 'OtherProject',
+        items: [{ title: '修复登录问题', achieved: '另一个项目的工作', matchTaskId: taskId }],
+      },
+    });
+    expect(otherProject.statusCode).toBe(200);
+    expect(otherProject.json().task).toMatchObject({
+      id: 3,
+      title: 'OtherProject · 修复登录问题',
+      project: 'OtherProject',
+    });
+    expect(otherProject.json().task.id).not.toBe(taskId);
+  });
+
+  it('lists summary context candidates for the same project or session only', async () => {
+    const first = await app.inject({
+      method: 'POST',
+      url: '/api/bridge/opencode/sessions/ses_ctx_a/summary',
+      headers: AUTH,
+      payload: {
+        project: 'WinTask',
+        sessionTitle: '会话甲',
+        items: [
+          {
+            title: '工作项甲',
+            achieved: '实现甲',
+            how: '方式甲',
+            files: ['a.ts'],
+          },
+        ],
+      },
+    });
+    expect(first.statusCode).toBe(200);
+    await app.inject({
+      method: 'POST',
+      url: '/api/bridge/opencode/sessions/ses_ctx_b/summary',
+      headers: AUTH,
+      payload: {
+        project: 'WinTask',
+        items: [{ title: '工作项乙', achieved: '实现乙' }],
+      },
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/bridge/opencode/sessions/ses_ctx_c/summary',
+      headers: AUTH,
+      payload: {
+        project: 'OtherProject',
+        items: [{ title: '工作项丙', achieved: '实现丙' }],
+      },
+    });
+
+    const unauthorized = await app.inject({
+      method: 'GET',
+      url: '/api/bridge/opencode/sessions/ses_ctx_b/summary-context?project=WinTask',
+    });
+    expect(unauthorized.statusCode).toBe(401);
+
+    const forProject = await app.inject({
+      method: 'GET',
+      url: '/api/bridge/opencode/sessions/ses_ctx_b/summary-context?project=WinTask',
+      headers: AUTH,
+    });
+    expect(forProject.statusCode).toBe(200);
+    expect(forProject.json().items).toHaveLength(2);
+    expect(forProject.json().items.map((task: { project: string }) => task.project)).toEqual([
+      'WinTask',
+      'WinTask',
+    ]);
+    const taskA = forProject.json().items.find(
+      (task: { worklogs: Array<{ title: string }> }) =>
+        task.worklogs.some((log) => log.title === '工作项甲'),
+    );
+    expect(taskA).toMatchObject({ title: 'WinTask · 会话甲' });
+    expect(taskA.worklogs[0]).toMatchObject({
+      title: '工作项甲',
+      achieved: '实现甲',
+      how: '方式甲',
+      files: ['a.ts'],
+    });
+
+    const forSessionOnly = await app.inject({
+      method: 'GET',
+      url: '/api/bridge/opencode/sessions/ses_ctx_b/summary-context',
+      headers: AUTH,
+    });
+    expect(forSessionOnly.statusCode).toBe(200);
+    expect(forSessionOnly.json().items).toHaveLength(1);
+    expect(forSessionOnly.json().items[0].title).toBe('WinTask · 工作项乙');
+
+    const empty = await app.inject({
+      method: 'GET',
+      url: '/api/bridge/opencode/sessions/ses_ctx_none/summary-context?project=NoSuchProject',
+      headers: AUTH,
+    });
+    expect(empty.statusCode).toBe(200);
+    expect(empty.json()).toEqual({ items: [] });
   });
 
   it('tolerates an end event without a prior start (plugin reload / missed event)', async () => {

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -21,9 +21,9 @@ import {
 } from '../db/schema.js';
 import { HttpError, problemDetailsBody } from '../errors.js';
 import { toTaskDto, toTaskRunDto, toTaskWorklogDto } from '../mappers.js';
+import { applySessionSummary } from '../summaryStore.js';
 import { nextPreviousStatus } from '../taskStatus.js';
-import { composeTaskTitle } from '../titles.js';
-import { encodeStringArray, worklogDescription } from '../worklogs.js';
+import { parseStringArray, worklogDescription } from '../worklogs.js';
 
 const sessionParamsSchema = z.object({ sessionId: z.string().min(1).max(200) });
 const idParamsSchema = z.object({ id: z.coerce.number().int().positive() });
@@ -58,14 +58,18 @@ const summaryItemSchema = z.object({
   achieved: z.string().trim().min(1).max(2000),
   how: z.string().trim().max(2000).optional().default(''),
   files: z.array(z.string().trim().min(1).max(300)).max(30).optional().default([]),
+  // 模型参考已有任务/记录清单给出的匹配编号；null/缺省表示未匹配。
+  matchTaskId: z.number().int().positive().nullable().optional(),
+  matchWorklogId: z.number().int().positive().nullable().optional(),
 });
 
 // 同一会话可拆分多个工作项：items 为多任务格式；title/achieved 保留兼容旧版单条格式。
 const sessionSummaryBodySchema = z
   .object({
     taskId: z.number().int().positive().optional(),
-    // 项目名：用于给拆出的关联任务拼标题前缀；老任务缺 project 时也借此补写。
+    // 项目名：用于标题前缀、查重范围与老任务补写。
     project: z.string().trim().max(100).optional(),
+    sessionTitle: z.string().trim().max(200).optional(),
     items: z.array(summaryItemSchema).min(1).max(20).optional(),
     title: z.string().trim().min(1).max(200).optional(),
     achieved: z.string().trim().min(1).max(2000).optional(),
@@ -83,11 +87,43 @@ const sessionSummaryBodySchema = z
     }
   });
 
+const summaryResultSchema = z.object({
+  taskId: z.number().int().positive(),
+  worklogId: z.number().int().positive(),
+  action: z.enum(['created', 'updated', 'skipped']),
+});
+
 const sessionSummaryResponseSchema = z.object({
   task: taskDtoSchema,
   worklog: taskWorklogDtoSchema,
   tasks: z.array(taskDtoSchema),
   worklogs: z.array(taskWorklogDtoSchema),
+  results: z.array(summaryResultSchema),
+});
+
+const summaryContextQuerySchema = z.object({
+  project: z.string().trim().max(100).optional(),
+});
+
+const summaryContextResponseSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.number().int().positive(),
+      title: z.string(),
+      description: z.string().nullable(),
+      status: taskStatusSchema,
+      project: z.string().nullable(),
+      worklogs: z.array(
+        z.object({
+          id: z.number().int().positive(),
+          title: z.string(),
+          achieved: z.string(),
+          how: z.string(),
+          files: z.array(z.string()),
+        }),
+      ),
+    }),
+  ),
 });
 
 const runRefSchema = z.object({
@@ -525,29 +561,16 @@ export async function bridgeRoutes(app: FastifyInstance) {
       const body = request.body;
       return db.transaction(
         (tx) => {
-          const now = new Date();
-          const sessionTasks = tx
-            .select()
-            .from(tasks)
-            .where(and(eq(tasks.source, OPENCODE_SOURCE), eq(tasks.externalId, sessionId)))
-            .orderBy(asc(tasks.id))
-            .all();
-          if (sessionTasks.length === 0) {
-            throw new HttpError(404, '任务不存在');
-          }
-          const primary = sessionTasks[0];
-          let target = primary;
-          if (body.taskId !== undefined) {
-            const found = sessionTasks.find((task) => task.id === body.taskId);
-            if (!found) {
-              throw new HttpError(404, '任务不存在');
-            }
-            target = found;
-          }
-
           const items =
             body.items && body.items.length > 0
-              ? body.items
+              ? body.items.map((item) => ({
+                  title: item.title,
+                  achieved: item.achieved,
+                  how: item.how ?? '',
+                  files: item.files ?? [],
+                  matchTaskId: item.matchTaskId ?? undefined,
+                  matchWorklogId: item.matchWorklogId ?? undefined,
+                }))
               : [
                   {
                     title: body.title as string,
@@ -556,134 +579,87 @@ export async function bridgeRoutes(app: FastifyInstance) {
                     files: body.files ?? [],
                   },
                 ];
-          // 项目名优先取请求值；老任务缺 project 时借此补写；拆出的任务标题统一带项目前缀。
-          const effectiveProject =
-            cleanText(body.project) ?? target.project ?? primary.project ?? null;
-          const toolsJson = encodeStringArray(body.tools);
-          const updatedTasks: TaskRow[] = [];
-          const createdWorklogs: TaskWorklogRow[] = [];
-          let primaryTask: TaskRow | undefined;
-          let primaryWorklog: TaskWorklogRow | undefined;
-
-          for (let index = 0; index < items.length; index += 1) {
-            const item = items[index];
-            const description = worklogDescription(item.achieved, item.how);
-            let taskRow: TaskRow;
-            if (index === 0) {
-              // 第一项写回目标任务：只更新描述/项目，不覆盖任务标题（标题来源为 OpenCode 会话标题）。
-              const updated = tx
-                .update(tasks)
-                .set({
-                  description,
-                  ...(effectiveProject && target.project !== effectiveProject
-                    ? { project: effectiveProject }
-                    : {}),
-                  updatedAt: now,
-                })
-                .where(eq(tasks.id, target.id))
-                .returning()
-                .get();
-              if (!updated) {
-                throw new HttpError(500, '服务器内部错误');
-              }
-              taskRow = updated;
-            } else {
-              // 拆出的工作项标题带项目前缀；同会话同标题任务复用，避免重复创建（每次查库拿到本轮新建的任务）。
-              const composedTitle = composeTaskTitle(effectiveProject, item.title);
-              const candidates = tx
-                .select()
-                .from(tasks)
-                .where(and(eq(tasks.source, OPENCODE_SOURCE), eq(tasks.externalId, sessionId)))
-                .orderBy(asc(tasks.id))
-                .all();
-              const existing = candidates.find(
-                (task) => task.title === composedTitle || task.title === item.title,
-              );
-              if (existing) {
-                const updated = tx
-                  .update(tasks)
-                  .set({
-                    title: composedTitle,
-                    description,
-                    ...(effectiveProject && !existing.project
-                      ? { project: effectiveProject }
-                      : {}),
-                    updatedAt: now,
-                  })
-                  .where(eq(tasks.id, existing.id))
-                  .returning()
-                  .get();
-                if (!updated) {
-                  throw new HttpError(500, '服务器内部错误');
-                }
-                taskRow = updated;
-              } else {
-                const created = tx
-                  .insert(tasks)
-                  .values({
-                    title: composedTitle,
-                    description,
-                    // 拆出的工作项沿用目标任务状态（会话已完成时通常为 Done）。
-                    status: target.status,
-                    previousStatus: null,
-                    priority: target.priority,
-                    startDate: toLocalDateString(now),
-                    dueDate: null,
-                    source: OPENCODE_SOURCE,
-                    externalId: sessionId,
-                    project: effectiveProject,
-                    activeDetail: null,
-                    createdAt: now,
-                    updatedAt: now,
-                  })
-                  .returning()
-                  .get();
-                if (!created) {
-                  throw new HttpError(500, '服务器内部错误');
-                }
-                taskRow = created;
-              }
-            }
-
-            const worklog = tx
-              .insert(taskWorklogs)
-              .values({
-                taskId: taskRow.id,
-                title: item.title,
-                achieved: item.achieved,
-                how: item.how ?? '',
-                filesJson: encodeStringArray(item.files),
-                toolsJson,
-                source: 'opencode-summary',
-                sessionId,
-                createdAt: now,
-                updatedAt: now,
-              })
-              .returning()
-              .get();
-            if (!worklog) {
-              throw new HttpError(500, '服务器内部错误');
-            }
-            updatedTasks.push(taskRow);
-            createdWorklogs.push(worklog);
-            if (index === 0) {
-              primaryTask = taskRow;
-              primaryWorklog = worklog;
-            }
-          }
-
-          if (!primaryTask || !primaryWorklog) {
-            throw new HttpError(500, '服务器内部错误');
-          }
+          const applied = applySessionSummary(tx, {
+            sessionId,
+            sessionTitle: body.sessionTitle,
+            project: body.project,
+            taskId: body.taskId,
+            items,
+            tools: body.tools,
+          });
           return {
-            task: toTaskDto(primaryTask),
-            worklog: toTaskWorklogDto(primaryWorklog),
-            tasks: updatedTasks.map(toTaskDto),
-            worklogs: createdWorklogs.map(toTaskWorklogDto),
+            task: toTaskDto(applied.task),
+            worklog: toTaskWorklogDto(applied.worklog),
+            tasks: applied.tasks.map(toTaskDto),
+            worklogs: applied.worklogs.map(toTaskWorklogDto),
+            results: applied.results,
           };
         },
         { behavior: 'immediate' },
       );
+    },
+  );
+
+  server.get(
+    '/opencode/sessions/:sessionId/summary-context',
+    {
+      schema: {
+        params: sessionParamsSchema,
+        querystring: summaryContextQuerySchema,
+        response: { 200: summaryContextResponseSchema },
+      },
+    },
+    async (request) => {
+      const { sessionId } = request.params;
+      const project = cleanText(request.query.project);
+      const scope = project
+        ? or(eq(tasks.project, project), eq(tasks.externalId, sessionId))
+        : eq(tasks.externalId, sessionId);
+      const rows = db
+        .select()
+        .from(tasks)
+        .where(and(eq(tasks.source, OPENCODE_SOURCE), scope))
+        .orderBy(desc(tasks.updatedAt), desc(tasks.id))
+        .limit(30)
+        .all();
+      if (rows.length === 0) {
+        return { items: [] };
+      }
+      const logs = db
+        .select()
+        .from(taskWorklogs)
+        .where(
+          inArray(
+            taskWorklogs.taskId,
+            rows.map((task) => task.id),
+          ),
+        )
+        .orderBy(desc(taskWorklogs.createdAt), desc(taskWorklogs.id))
+        .all();
+      const grouped = new Map<number, TaskWorklogRow[]>();
+      for (const log of logs) {
+        const list = grouped.get(log.taskId) ?? [];
+        if (list.length < 10) {
+          list.push(log);
+          grouped.set(log.taskId, list);
+        }
+      }
+      return {
+        items: rows.map((task) => ({
+          id: task.id,
+          title: task.title,
+          description: task.description,
+          status: task.status as 'Todo' | 'InProgress' | 'Done',
+          project: task.project,
+          worklogs: (grouped.get(task.id) ?? []).map((log) => ({
+            id: log.id,
+            title: log.title,
+            achieved: log.achieved,
+            how: log.how,
+            files: parseStringArray(log.filesJson),
+          })),
+        })),
+      };
     },
   );
 

@@ -6,6 +6,7 @@ import { getErrorMessage, isAbortError } from '../api/client';
 import {
   createTaskWorklog,
   deleteTaskWorklog,
+  getTask,
   getTaskRuns,
   getTaskWorklogs,
   requestTaskSummary,
@@ -153,7 +154,10 @@ onUnmounted(() => {
   stopSummaryPolling();
 });
 
-/** 请求 OpenCode 对当前任务所属会话做整会话总结，并轮询等待新的工作内容记录。 */
+/**
+ * 请求 OpenCode 对当前任务所属会话做整会话总结，并轮询等待完成：
+ * 总结可能只完善内容、跳过重复项（不新增记录），因此同时检查工作内容数量与任务 updatedAt 变化。
+ */
 async function requestSummary(): Promise<void> {
   const task = props.task;
   if (!task || requestingSummary.value) {
@@ -164,24 +168,39 @@ async function requestSummary(): Promise<void> {
     return;
   }
   const beforeCount = worklogs.value.length;
+  const beforeUpdatedAt = task.updatedAt;
   requestingSummary.value = true;
   try {
     await requestTaskSummary(task.id);
     ElMessage.info('已请求 OpenCode 总结整个会话，请稍候…');
     let attempts = 0;
+    let polling = false;
     if (summaryPollTimer) {
       clearInterval(summaryPollTimer);
     }
     summaryPollTimer = setInterval(async () => {
+      if (polling) {
+        return;
+      }
+      polling = true;
       attempts += 1;
-      await loadAll();
-      if (worklogs.value.length > beforeCount) {
+      try {
+        const [latestTask] = await Promise.all([getTask(task.id), loadAll()]);
+        if (latestTask.updatedAt !== beforeUpdatedAt || worklogs.value.length !== beforeCount) {
+          stopSummaryPolling();
+          ElMessage.success('会话总结已完成');
+          emit('changed');
+        } else if (attempts >= 30) {
+          stopSummaryPolling();
+          ElMessage.warning('总结请求已发送，但暂未收到结果，请稍后刷新');
+        }
+      } catch (err) {
         stopSummaryPolling();
-        ElMessage.success('会话总结已生成');
-        emit('changed');
-      } else if (attempts >= 30) {
-        stopSummaryPolling();
-        ElMessage.warning('总结请求已发送，但暂未收到结果，请稍后刷新');
+        if (!isAbortError(err)) {
+          ElMessage.error(getErrorMessage(err));
+        }
+      } finally {
+        polling = false;
       }
     }, 2000);
   } catch (err) {

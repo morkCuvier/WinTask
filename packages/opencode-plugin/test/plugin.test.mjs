@@ -8,8 +8,6 @@ import {
   collectSessionMaterial,
   createWintaskPlugin,
   extractGeneratedText,
-  formatTaskTitle,
-  isOwnLocation,
   isUsableSessionTitle,
   parseBridgeInfo,
   parseSummaryJson,
@@ -29,12 +27,13 @@ const BRIDGE_RAW = JSON.stringify({
 
 const fakeReadFile = () => BRIDGE_RAW;
 
-function createFakeCtx(events = [], options = {}, sessionApi = {}) {
+function createFakeCtx(options = {}, sessionApi = {}) {
   const hooks = {};
   const tools = [];
   const commands = [];
   const generatedPrompts = [];
   let namespace = null;
+  let subscribeCalls = 0;
   const ctx = {
     options,
     location: sessionApi.location,
@@ -72,24 +71,21 @@ function createFakeCtx(events = [], options = {}, sessionApi = {}) {
       },
     },
     event: {
-      subscribe: ({ signal }) =>
-        (async function* () {
-          // 留出时间让测试在事件到达前注册 prompt hook。
-          await new Promise((resolve) => setTimeout(resolve, 10));
-          for (const event of events) {
-            yield event;
-          }
-          await new Promise((resolve) => {
-            if (signal.aborted) {
-              resolve();
-            } else {
-              signal.addEventListener('abort', resolve, { once: true });
-            }
-          });
-        })(),
+      subscribe: () => {
+        subscribeCalls += 1;
+        return (async function* () {})();
+      },
     },
   };
-  return { ctx, hooks, tools, commands, generatedPrompts, getNamespace: () => namespace };
+  return {
+    ctx,
+    hooks,
+    tools,
+    commands,
+    generatedPrompts,
+    getNamespace: () => namespace,
+    getSubscribeCalls: () => subscribeCalls,
+  };
 }
 
 function createFakeFetch(requests, responseFor = () => ({})) {
@@ -104,16 +100,6 @@ function createFakeFetch(requests, responseFor = () => ({})) {
     const data = responseFor(url, init, body);
     return { ok: true, status: 200, json: async () => data };
   };
-}
-
-async function waitFor(predicate, timeoutMs = 1000) {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
-    if (Date.now() > deadline) {
-      throw new Error('waitFor timeout');
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
 }
 
 describe('plugin helpers', () => {
@@ -176,36 +162,23 @@ describe('plugin helpers', () => {
     assert.equal(truncateText(undefined, 10), null);
   });
 
-  it('only processes events from the plugin instance location', () => {
-    const ctx = { location: { directory: 'D:/container/WinTask' } };
+  it('derives project names and filters placeholder session titles', () => {
     assert.equal(
-      isOwnLocation({ location: { directory: 'd:\\container\\wintask' } }, ctx),
-      true,
+      projectNameFrom({ location: { directory: 'D:/code/WinTask' } }, {}),
+      'WinTask',
     );
     assert.equal(
-      isOwnLocation({ location: { directory: 'C:/Users/x/AppData/Local/Temp/opencode' } }, ctx),
-      false,
+      projectNameFrom({}, { location: 'D:/code/TrainPGSQLTanant' }),
+      'TrainPGSQLTanant',
     );
-    // 事件或上下文没有 location 时不丢弃，交给后续状态判断兜底。
-    assert.equal(isOwnLocation({ type: 'session.idle' }, ctx), true);
-    assert.equal(isOwnLocation({ location: { directory: 'C:/x' } }, {}), true);
-    assert.equal(projectNameFrom({ location: { directory: 'D:/code/WinTask' } }, ctx), 'WinTask');
     assert.equal(projectNameFrom({}, {}), '');
-
-    assert.equal(
-      formatTaskTitle('WinTask', '立即开课模块课程类别逻辑'),
-      'WinTask · 立即开课模块课程类别逻辑',
-    );
-    assert.equal(formatTaskTitle('', '会话标题'), '会话标题');
-    assert.equal(formatTaskTitle('WinTask', ''), 'WinTask · OpenCode 任务');
-    assert.equal(formatTaskTitle('项目'.repeat(80), '标'.repeat(200)).length, 200);
     assert.equal(isUsableSessionTitle('整理本周周报'), true);
     assert.equal(isUsableSessionTitle('新会话'), false);
     assert.equal(isUsableSessionTitle('New Session'), false);
     assert.equal(isUsableSessionTitle('   '), false);
   });
 
-  it('collects whole-session material, builds prompts and parses model summary JSON', () => {
+  it('collects whole-session material, builds dedup prompt and parses model summary JSON', () => {
     const messages = [
       { type: 'user', text: '把租户启停字段补齐' },
       {
@@ -247,12 +220,34 @@ describe('plugin helpers', () => {
     const prompt = buildSummaryPrompt({
       sessionTitle: '租户启停功能',
       ...material,
+      existingTasks: [
+        {
+          id: 8,
+          title: 'WinTask · 租户启停数据库补齐',
+          description: '实现：补齐数据库字段',
+          status: 'Done',
+          project: 'WinTask',
+          worklogs: [
+            {
+              id: 3,
+              title: '补齐字段',
+              achieved: '补齐数据库字段并验证',
+              how: '修改迁移',
+              files: ['apps/api/src/db/schema.ts'],
+            },
+          ],
+        },
+      ],
     });
     assert.match(prompt, /只输出一个 JSON 对象/);
     assert.match(prompt, /租户启停功能/);
     assert.match(prompt, /整个会话/);
     assert.match(prompt, /按工作项拆分/);
     assert.match(prompt, /"items":\[/);
+    assert.match(prompt, /matchTaskId/);
+    assert.match(prompt, /已有任务与工作记录/);
+    assert.match(prompt, /任务 #8：WinTask · 租户启停数据库补齐/);
+    assert.match(prompt, /记录 #3：补齐字段/);
     assert.match(prompt, /会话回复摘要（按时间顺序，共 2 条）/);
     assert.doesNotMatch(prompt, /把租户启停字段补齐/);
     assert.doesNotMatch(prompt, /再整理接口文档/);
@@ -261,7 +256,7 @@ describe('plugin helpers', () => {
 
     assert.deepEqual(
       parseSummaryJson(
-        '```json\n{"items":[{"title":"补齐字段","achieved":"完成补齐","how":"修改迁移","files":["apps/api/src/db/schema.ts"]},{"title":"整理文档","achieved":"补充接口文档"}]}\n```',
+        '```json\n{"items":[{"title":"补齐字段","achieved":"完成补齐","how":"修改迁移","files":["apps/api/src/db/schema.ts"],"matchTaskId":8,"matchWorklogId":3},{"title":"整理文档","achieved":"补充接口文档","matchTaskId":0,"matchWorklogId":"x"}]}\n```',
       ),
       {
         items: [
@@ -270,21 +265,50 @@ describe('plugin helpers', () => {
             achieved: '完成补齐',
             how: '修改迁移',
             files: ['apps/api/src/db/schema.ts'],
+            matchTaskId: 8,
+            matchWorklogId: 3,
           },
-          { title: '整理文档', achieved: '补充接口文档', how: null, files: [] },
+          {
+            title: '整理文档',
+            achieved: '补充接口文档',
+            how: null,
+            files: [],
+            matchTaskId: null,
+            matchWorklogId: null,
+          },
         ],
       },
     );
     // 兼容旧的单对象格式，并归一化为单个工作项。
     assert.deepEqual(
       parseSummaryJson('说明文字 {"title":"标题","achieved":"实现","how":"方式"} 后缀'),
-      { items: [{ title: '标题', achieved: '实现', how: '方式', files: [] }] },
+      {
+        items: [
+          {
+            title: '标题',
+            achieved: '实现',
+            how: '方式',
+            files: [],
+            matchTaskId: null,
+            matchWorklogId: null,
+          },
+        ],
+      },
     );
     assert.equal(parseSummaryJson('不是 JSON'), null);
     assert.equal(parseSummaryJson('{}'), null);
     assert.equal(parseSummaryJson('{"items":[]}'), null);
     assert.deepEqual(parseSummaryJson('{"title":"只有标题"}'), {
-      items: [{ title: '只有标题', achieved: null, how: null, files: [] }],
+      items: [
+        {
+          title: '只有标题',
+          achieved: null,
+          how: null,
+          files: [],
+          matchTaskId: null,
+          matchWorklogId: null,
+        },
+      ],
     });
 
     assert.equal(parseSummaryTaskId({ sessionID: 's', prompt: { text: 'taskId=12' } }), 12);
@@ -319,144 +343,62 @@ describe('plugin helpers', () => {
 });
 
 describe('plugin runtime', () => {
-  it('syncs execution events to bridge API with auth token', async () => {
+  it('does not subscribe to OpenCode events or write WinTask in real time', async () => {
     const requests = [];
-    const fetchImpl = createFakeFetch(requests);
-    const { ctx, hooks } = createFakeCtx(
-      [
-        { id: 'evt_start_1', type: 'session.execution.started', data: { sessionID: 'ses_1' } },
-        { type: 'session.tool.called', data: { sessionID: 'ses_1', id: 'read', input: {} } },
-        {
-          type: 'session.execution.failed',
-          data: { sessionID: 'ses_1', error: { type: 'provider', message: '模型超时' } },
-        },
-      ],
-      { detailThrottleMs: 0 },
+    const { ctx, hooks, getSubscribeCalls } = createFakeCtx(
+      {},
+      { location: { directory: 'D:/code/WinTask' } },
     );
     const plugin = createWintaskPlugin({
-      fetchImpl,
+      fetchImpl: createFakeFetch(requests),
       readFile: fakeReadFile,
-      makeRunId: () => 'run-fixed',
-      now: () => 1000,
     });
     const cleanup = await plugin.setup(ctx);
-    hooks.prompt({ sessionID: 'ses_1', prompt: { text: '# 修复登录\n先复现问题' } });
 
-    await waitFor(() => requests.length >= 3);
-    assert.equal(requests[0].method, 'POST');
-    assert.equal(requests[0].url, 'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_1/runs/start');
-    assert.equal(requests[0].authorization, 'Bearer test-token-123');
-    assert.deepEqual(requests[0].body, {
-      runId: 'evt_start_1',
-      title: 'OpenCode 任务',
-      detail: 'OpenCode 执行中',
-    });
-
-    assert.equal(requests[1].method, 'PUT');
-    assert.equal(requests[1].url, 'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_1');
-    assert.deepEqual(requests[1].body, {
-      title: 'OpenCode 任务',
-      activeDetail: '工具执行中',
-      status: 'InProgress',
-    });
-
-    assert.equal(requests[2].url, 'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_1/runs/end');
-    assert.deepEqual(requests[2].body, {
-      runId: 'evt_start_1',
-      status: 'failed',
-      summary: '模型超时',
-      title: 'OpenCode 任务',
-    });
+    assert.equal(getSubscribeCalls(), 0);
+    assert.deepEqual(Object.keys(hooks), []);
+    assert.equal(requests.length, 0);
     cleanup?.();
   });
 
-  it('handles queued prompts, renames and successful completion without auto summary', async () => {
+  it('registers /wintask-summary, queries dedup context and writes matched items only when invoked', async () => {
     const requests = [];
-    const fetchImpl = createFakeFetch(requests);
-    const { ctx, hooks, generatedPrompts } = createFakeCtx(
-      [
-        {
-          type: 'session.inbox.enqueued',
-          location: { directory: 'D:/code/WinTask' },
-          data: {
-            sessionID: 'ses_2',
-            inboxID: 'm1',
-            item: { type: 'user', delivery: 'queue', payload: { text: '整理周报' } },
-          },
-        },
-        {
-          id: 'evt_2',
-          type: 'session.execution.started',
-          location: { directory: 'D:/code/WinTask' },
-          data: { sessionID: 'ses_2' },
-        },
-        {
-          type: 'session.renamed',
-          location: { directory: 'D:/code/WinTask' },
-          data: { sessionID: 'ses_2', title: '整理本周周报' },
-        },
-        {
-          type: 'session.execution.succeeded',
-          location: { directory: 'D:/code/WinTask' },
-          data: { sessionID: 'ses_2' },
-        },
-      ],
-      { detailThrottleMs: 0 },
-    );
-    const plugin = createWintaskPlugin({
-      fetchImpl,
-      readFile: fakeReadFile,
-      makeRunId: () => 'run-fixed',
-      now: () => 1000,
+    const fetchImpl = createFakeFetch(requests, (url) => {
+      if (url.includes('/summary-context')) {
+        return {
+          items: [
+            {
+              id: 8,
+              title: 'WinTask · 租户启停数据库补齐',
+              description: '实现：补齐数据库字段并验证',
+              status: 'Done',
+              project: 'WinTask',
+              worklogs: [
+                {
+                  id: 3,
+                  title: '补齐字段',
+                  achieved: '补齐数据库字段并验证',
+                  how: '修改迁移',
+                  files: ['apps/api/src/db/schema.ts'],
+                },
+              ],
+            },
+          ],
+        };
+      }
+      if (url.endsWith('/summary')) {
+        return { task: { id: 8 }, worklog: { id: 3 }, tasks: [], worklogs: [], results: [] };
+      }
+      return {};
     });
-    const cleanup = await plugin.setup(ctx);
-    hooks.prompt({ sessionID: 'ses_2', prompt: { text: '请把本周工作整理成周报' } });
-
-    await waitFor(() => requests.length >= 4);
-    assert.deepEqual(requests[0].body, {
-      title: 'WinTask · OpenCode 任务',
-      project: 'WinTask',
-      status: 'Todo',
-      activeDetail: '排队等待执行',
-    });
-    assert.equal(requests[1].url.endsWith('/runs/start'), true);
-    assert.deepEqual(requests[1].body, {
-      runId: 'evt_2',
-      title: 'WinTask · OpenCode 任务',
-      detail: 'OpenCode 执行中',
-      project: 'WinTask',
-    });
-    // 会话自动标题（session.renamed）实时写回任务标题：项目名 · 会话标题。
-    assert.equal(requests[2].url, 'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_2');
-    assert.deepEqual(requests[2].body, {
-      title: 'WinTask · 整理本周周报',
-      project: 'WinTask',
-    });
-    assert.equal(requests[3].url.endsWith('/runs/end'), true);
-    assert.deepEqual(requests[3].body, {
-      runId: 'evt_2',
-      status: 'succeeded',
-      title: 'WinTask · 整理本周周报',
-      project: 'WinTask',
-    });
-    // 标题和请求体里都不出现用户指令原文；执行成功不自动调用模型总结。
-    assert.equal(generatedPrompts.length, 0);
-    assert.doesNotMatch(JSON.stringify(requests), /整理成周报/);
-    cleanup?.();
-  });
-
-  it('registers /wintask-summary command and writes the model summary only when invoked', async () => {
-    const requests = [];
-    const fetchImpl = createFakeFetch(requests, () => ({
-      task: { id: 8, title: '补齐租户启停字段' },
-      runId: 3,
-    }));
     const { ctx, commands, generatedPrompts } = createFakeCtx(
-      [],
-      { detailThrottleMs: 0 },
+      {},
       {
         location: { directory: 'D:/code/WinTask' },
-        get: { title: '租户启停数据库补齐' },
+        get: {
+          title: '租户启停数据库补齐',
+          location: { directory: 'D:/code/WinTask' },
+        },
         context: {
           data: [
             { type: 'user', text: '请把租户启停字段补齐并测试' },
@@ -472,7 +414,7 @@ describe('plugin runtime', () => {
           ],
         },
         generate: {
-          text: '```json\n{"items":[{"title":"补齐租户启停字段","achieved":"补齐数据库字段并验证","how":"修改迁移与接口，运行测试","files":["apps/api/src/db/schema.ts"]},{"title":"整理接口文档","achieved":"补充接口文档与示例","how":"更新 README","files":["README.md"]}]}\n```',
+          text: '```json\n{"items":[{"title":"补齐租户启停字段","achieved":"补齐数据库字段并验证","how":"修改迁移与接口，运行测试","files":["apps/api/src/db/schema.ts"],"matchTaskId":8,"matchWorklogId":3},{"title":"整理接口文档","achieved":"补充接口文档与示例","how":"更新 README","files":["README.md"]}]}\n```',
         },
       },
     );
@@ -485,58 +427,82 @@ describe('plugin runtime', () => {
     );
     assert.equal(generatedPrompts.length, 0);
 
-    // 直接输入 /wintask-summary（无参数）：不传 taskId，写回会话主任务。
+    // 直接输入 /wintask-summary（无参数）：不传 taskId，先查同项目上下文再总结写入。
     await commands[0].execute({ sessionID: 'ses_cmd', prompt: { text: '' } });
     assert.equal(generatedPrompts.length, 1);
     assert.equal(generatedPrompts[0].sessionID, 'ses_cmd');
+    assert.match(generatedPrompts[0].prompt, /已有任务与工作记录/);
+    assert.match(generatedPrompts[0].prompt, /任务 #8：WinTask · 租户启停数据库补齐/);
+    assert.match(generatedPrompts[0].prompt, /记录 #3：补齐字段/);
+    assert.match(generatedPrompts[0].prompt, /matchTaskId/);
     assert.match(generatedPrompts[0].prompt, /会话回复摘要/);
-    assert.match(generatedPrompts[0].prompt, /按工作项拆分/);
     assert.match(generatedPrompts[0].prompt, /apps\/api\/src\/db\/schema\.ts/);
     assert.doesNotMatch(generatedPrompts[0].prompt, /请把租户启停字段补齐并测试/);
 
-    const firstBody = {
-      project: 'WinTask',
-      items: [
-        {
-          title: '补齐租户启停字段',
-          achieved: '补齐数据库字段并验证',
-          how: '修改迁移与接口，运行测试',
-          files: ['apps/api/src/db/schema.ts'],
-        },
-        {
-          title: '整理接口文档',
-          achieved: '补充接口文档与示例',
-          how: '更新 README',
-          files: ['README.md'],
-        },
-      ],
-      tools: ['edit×1', 'shell×1'],
-    };
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].method, 'POST');
+    const expectedItems = [
+      {
+        title: '补齐租户启停字段',
+        achieved: '补齐数据库字段并验证',
+        how: '修改迁移与接口，运行测试',
+        files: ['apps/api/src/db/schema.ts'],
+        matchTaskId: 8,
+        matchWorklogId: 3,
+      },
+      {
+        title: '整理接口文档',
+        achieved: '补充接口文档与示例',
+        how: '更新 README',
+        files: ['README.md'],
+      },
+    ];
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].method, 'GET');
     assert.equal(
       requests[0].url,
-      'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_cmd/summary',
+      'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_cmd/summary-context?project=WinTask',
     );
     assert.equal(requests[0].authorization, 'Bearer test-token-123');
-    assert.deepEqual(requests[0].body, firstBody);
-    assert.equal('taskId' in requests[0].body, false);
+    assert.equal(requests[1].method, 'POST');
+    assert.equal(
+      requests[1].url,
+      'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_cmd/summary',
+    );
+    assert.equal(requests[1].authorization, 'Bearer test-token-123');
+    assert.deepEqual(requests[1].body, {
+      project: 'WinTask',
+      sessionTitle: '租户启停数据库补齐',
+      items: expectedItems,
+      tools: ['edit×1', 'shell×1'],
+    });
+    assert.equal('taskId' in requests[1].body, false);
 
-    // 通过 WinTask 按钮触发（带 taskId=8）：第一项写回指定任务。
+    // 通过 WinTask 按钮触发（带 taskId=8）：透传任务编号。
     await commands[0].execute({ sessionID: 'ses_cmd', prompt: { text: 'taskId=8' } });
-    assert.equal(requests.length, 2);
-    assert.deepEqual(requests[1].body, { taskId: 8, ...firstBody });
+    assert.equal(requests.length, 4);
+    assert.equal(requests[2].method, 'GET');
+    assert.equal(requests[3].method, 'POST');
+    assert.deepEqual(requests[3].body, {
+      taskId: 8,
+      project: 'WinTask',
+      sessionTitle: '租户启停数据库补齐',
+      items: expectedItems,
+      tools: ['edit×1', 'shell×1'],
+    });
     cleanup?.();
   });
 
   it('falls back to extracted summary text when the model returns non-JSON', async () => {
     const requests = [];
-    const fetchImpl = createFakeFetch(requests, () => ({
-      task: { id: 9, title: '已修复登录问题' },
-      runId: 4,
-    }));
+    const fetchImpl = createFakeFetch(requests, (url) => {
+      if (url.includes('/summary-context')) {
+        return {};
+      }
+      if (url.endsWith('/summary')) {
+        return { task: { id: 9, title: '已修复登录问题' } };
+      }
+      return {};
+    });
     const { ctx, commands, generatedPrompts } = createFakeCtx(
-      [],
       {},
       {
         context: {
@@ -554,18 +520,27 @@ describe('plugin runtime', () => {
     );
     const plugin = createWintaskPlugin({ fetchImpl, readFile: fakeReadFile });
     const cleanup = await plugin.setup(ctx);
-    await commands[0].execute({ sessionID: 'ses_fallback' });
+    await commands[0].execute({ sessionID: 'ses_fallback', prompt: { text: '' } });
 
     assert.equal(generatedPrompts.length, 1);
-    assert.equal(requests.length, 1);
-    assert.equal(requests[0].body.taskId, undefined);
-    assert.equal('project' in requests[0].body, false);
-    assert.equal(requests[0].body.items.length, 1);
-    assert.equal(requests[0].body.items[0].title, '已修复登录问题');
-    assert.match(requests[0].body.items[0].achieved, /已修复登录问题/);
-    assert.match(requests[0].body.items[0].how, /修改文件：apps\/api\/src\/routes\/auth\.ts/);
-    assert.deepEqual(requests[0].body.items[0].files, ['apps/api/src/routes/auth.ts']);
-    assert.deepEqual(requests[0].body.tools, []);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[0].method, 'GET');
+    assert.equal(
+      requests[0].url,
+      'http://127.0.0.1:5999/api/bridge/opencode/sessions/ses_fallback/summary-context',
+    );
+    assert.equal(requests[1].method, 'POST');
+    const body = requests[1].body;
+    assert.equal('taskId' in body, false);
+    assert.equal('project' in body, false);
+    assert.equal('sessionTitle' in body, false);
+    assert.equal(body.items.length, 1);
+    assert.equal(body.items[0].title, '已修复登录问题');
+    assert.match(body.items[0].achieved, /已修复登录问题/);
+    assert.match(body.items[0].how, /修改文件：apps\/api\/src\/routes\/auth\.ts/);
+    assert.deepEqual(body.items[0].files, ['apps/api/src/routes/auth.ts']);
+    assert.equal(body.items[0].matchTaskId, undefined);
+    assert.deepEqual(body.tools, []);
     cleanup?.();
   });
 
@@ -594,7 +569,7 @@ describe('plugin runtime', () => {
       }
       return {};
     });
-    const { ctx, tools, getNamespace } = createFakeCtx([]);
+    const { ctx, tools, getNamespace } = createFakeCtx({});
     const plugin = createWintaskPlugin({ fetchImpl, readFile: fakeReadFile });
     const cleanup = await plugin.setup(ctx);
 
@@ -636,7 +611,7 @@ describe('plugin runtime', () => {
   });
 
   it('reports a friendly message when WinTask is not running', async () => {
-    const { ctx, tools } = createFakeCtx([]);
+    const { ctx, tools } = createFakeCtx({});
     const plugin = createWintaskPlugin({
       fetchImpl: async () => {
         throw new Error('should not fetch');
